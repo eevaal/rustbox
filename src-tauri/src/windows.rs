@@ -1,3 +1,16 @@
+pub fn wait_for_exit(pid: u32) {
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    unsafe {
+        let raw = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if !raw.is_null() {
+            let handle = OwnedHandle::from_raw_handle(raw);
+            WaitForSingleObject(handle.as_raw_handle(), 15_000);
+        }
+    }
+}
+
 pub fn profile_bytes(input: &mut [u8], encrypt: bool) -> Result<Vec<u8>> {
     use windows_sys::Win32::{
         Foundation::LocalFree,

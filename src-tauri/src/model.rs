@@ -331,6 +331,20 @@ pub fn fixture() -> Data {
 mod tests {
     use super::*;
     #[test]
+    fn flag_names_survive_import_and_storage() {
+        let mut data = Data::default();
+        let links = format!(
+            "vless://{}@localhost:443#%F0%9F%87%A9%F0%9F%87%AA%20Berlin\nhysteria2://{}@localhost:443#🇳🇱%20Amsterdam",
+            Uuid::new_v4(),
+            Uuid::new_v4()
+        );
+        data.add(&STANDARD.encode(links), Group::Default).unwrap();
+        let restored: Data = serde_json::from_slice(&serde_json::to_vec(&data).unwrap()).unwrap();
+        assert_eq!(restored.nodes[0].name, "🇩🇪 Berlin");
+        assert_eq!(restored.nodes[1].name, "🇳🇱 Amsterdam");
+    }
+
+    #[test]
     fn parses_both_protocols_and_orders_rules() {
         let mut d = fixture();
         assert_eq!(d.nodes[0].name, "Test WS");

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import {
   Activity,
   ArrowDown,
@@ -10,6 +10,7 @@ import {
   ChevronUp,
   ClipboardPaste,
   Download,
+  RefreshCw,
   Plus,
   Search,
   Server,
@@ -36,6 +37,8 @@ function App() {
   const [importing, expand] = useState(false);
   const [url, setUrl] = useState("");
   const [busy, wait] = useState(false);
+  const [upgrade, setUpgrade] = useState("");
+  const [upgradeMessage, setUpgradeMessage] = useState("");
   const [testing, test] = useState(false);
   const [error, fail] = useState("");
   const [notice, notify] = useState("");
@@ -61,6 +64,7 @@ function App() {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
   }, [logText]);
   async function update(change: Change) {
+    setUpgradeMessage("");
     wait(true);
     fail("");
     notify("");
@@ -88,6 +92,7 @@ function App() {
     }
   }
   async function run(ids: string[]) {
+    setUpgradeMessage("");
     test(true);
     fail("");
     notify("");
@@ -99,6 +104,27 @@ function App() {
       await refresh();
       test(false);
     }
+  }
+  async function installUpdate() {
+    if (busy || testing || upgrade || !state) return;
+    wait(true);
+    fail("");
+    notify("");
+    setUpgradeMessage("");
+    setUpgrade("Проверка…");
+    const progress = new Channel<string>();
+    progress.onmessage = setUpgrade;
+    try {
+      const installing = await invoke<boolean>("install_update", { progress });
+      if (installing) return;
+      setUpgradeMessage(
+        "Установлена актуальная версия RustBox " + state.version,
+      );
+    } catch (e) {
+      setUpgradeMessage(String(e));
+    }
+    setUpgrade("");
+    wait(false);
   }
   if (!state)
     return <main className="p-4">{error || "Загрузка RustBox…"}</main>;
@@ -118,7 +144,7 @@ function App() {
   if (sort === "ping") nodes.sort((a, b) => rank(a.ping) - rank(b.ping));
   if (sort === "traffic") nodes.sort((a, b) => b.traffic - a.traffic);
   if (sort === "name") nodes.sort((a, b) => a.name.localeCompare(b.name));
-  const message = error || state.error || notice;
+  const message = upgradeMessage || error || state.error || notice;
   return (
     <main className="flex h-screen flex-col overflow-hidden">
       <header className="flex items-center">
@@ -482,8 +508,18 @@ function App() {
           <SquareTerminal />
           Журнал {logs ? <ChevronDown /> : <ChevronUp />}
         </button>
+        <button
+          className="bare upgrade"
+          onClick={installUpdate}
+          disabled={busy || testing}
+          title="Проверить обновления и перезапустить RustBox, если доступна новая версия"
+        >
+          <RefreshCw />
+          <span aria-live="polite">{upgrade || "Обновить"}</span>
+          {!upgrade && <code>v{state.version}</code>}
+        </button>
         <span className="ml-auto">
-          {busy
+          {busy && !upgrade
             ? "Выполнение…"
             : tab === "Узлы"
               ? "Показано узлов · " + nodes.length

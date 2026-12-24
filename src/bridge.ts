@@ -12,6 +12,7 @@ export type NodeInfo = {
   traffic: number;
 };
 export type Snapshot = {
+  version: string;
   nodes: NodeInfo[];
   selected: string | null;
   mode: Mode;

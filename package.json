@@ -1,6 +1,6 @@
 {
   "name": "rustbox",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.8.0",
+    "country-flag-emoji-polyfill": "^0.1.10",
     "lucide-react": "^1.96.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

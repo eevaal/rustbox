@@ -4,6 +4,7 @@ mod config;
 mod engine;
 mod model;
 mod state;
+mod updater;
 mod windows;
 
 use model::{Mode, Result, err};
@@ -159,6 +160,7 @@ fn refresh_tray(app: &AppHandle) -> Result<()> {
 }
 
 fn main() {
+    updater::finish_restart();
     if std::env::args_os().any(|a| a == "--reset-proxy") {
         if let Err(e) = windows::set_proxy(None) {
             eprintln!("{e}");
@@ -168,7 +170,12 @@ fn main() {
     }
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
-            snapshot, update, url_test, processes, browse_exe
+            snapshot,
+            update,
+            url_test,
+            processes,
+            browse_exe,
+            updater::install_update
         ])
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {

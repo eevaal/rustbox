@@ -51,6 +51,7 @@ impl Core {
             Data::default()
         };
         let _ = fs::remove_file(dir.join("config.json"));
+        let _ = fs::remove_file(dir.join("rustbox-update.exe"));
         Ok(Self {
             data,
             dir,
@@ -92,7 +93,7 @@ impl Core {
                 })
             })
             .collect();
-        json!({"nodes":nodes,"mode":self.mode(),"selected":self.data.selected,"rules":self.data.rules,
+        json!({"version":env!("CARGO_PKG_VERSION"),"nodes":nodes,"mode":self.mode(),"selected":self.data.selected,"rules":self.data.rules,
             "logs":if logs{self.log.lines()}else{vec![]},"stats":self.stats,"error":self.error})
     }
 
@@ -102,12 +103,27 @@ impl Core {
         windows::set_proxy(None)
     }
     pub fn shutdown(&mut self) -> Result<()> {
+        if self.closed {
+            return Ok(());
+        }
         self.closed = true;
         let result = self.stop();
         if self.dirty {
             self.save()?
         }
         result
+    }
+    pub fn install(&mut self, launch: impl FnOnce() -> Result<()>) -> Result<()> {
+        if self.closed {
+            return Err("RustBox закрывается".into());
+        }
+        if self.dirty {
+            self.save()?;
+        }
+        self.stop()?;
+        launch()?;
+        self.closed = true;
+        Ok(())
     }
     fn connect(&mut self, mode: Mode) -> Result<()> {
         if mode == Mode::Off {
@@ -238,8 +254,14 @@ pub fn change(shared: &Shared, change: Change) -> Result<usize> {
 }
 
 pub fn test_nodes(shared: &Shared, ids: Vec<String>) -> Result<()> {
+    let _guard = crate::updater::ENGINE_USE
+        .try_lock()
+        .map_err(|_| "Дождитесь окончания обновления или URL Test")?;
     let (api, temporary) = {
         let core = shared.lock().map_err(err)?;
+        if core.closed {
+            return Err("RustBox закрывается".into());
+        }
         if ids.is_empty()
             || ids
                 .iter()

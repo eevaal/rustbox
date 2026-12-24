@@ -1,4 +1,19 @@
 @import "tailwindcss";
+@font-face {
+  font-family: "Twemoji Country Flags";
+  font-display: swap;
+  src: url("country-flag-emoji-polyfill/dist/TwemojiCountryFlags.woff2")
+    format("woff2");
+  unicode-range:
+    U+1F1E6-1F1FF, U+1F3F4, U+E0062-E0063, U+E0065, U+E0067, U+E006C, U+E006E,
+    U+E0073-E0074, U+E0077, U+E007F;
+}
+.node strong,
+.status strong {
+  font-family:
+    "Twemoji Country Flags", "Segoe UI", "Segoe UI Emoji", sans-serif;
+  font-synthesis: none;
+}
 :root {
   --bg: #030c13;
   --surface: #252f38;
@@ -378,6 +393,15 @@ footer {
 }
 footer button {
   padding: 0;
+}
+footer .upgrade {
+  margin-left: 20px;
+  padding-inline: 8px;
+  color: var(--text);
+}
+footer .upgrade code,
+footer .upgrade:disabled {
+  color: var(--muted);
 }
 @media (max-width: 900px) {
   .status {

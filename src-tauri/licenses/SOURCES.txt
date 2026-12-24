@@ -2,6 +2,11 @@ RustBox
 https://github.com/eevaal/rustbox
 License: MIT (RustBox-LICENSE.txt)
 
+Twemoji Country Flags font, distributed unchanged by RustBox.
+Font subset by TalkJS: https://github.com/talkjs/country-flag-emoji-polyfill
+Twemoji artwork by Twitter and other contributors: https://github.com/twitter/twemoji
+License: CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+
 The bundled sing-box.exe is a separate, unmodified Windows amd64 executable.
 sing-box 1.14.11
 License: GPL-3.0-or-later (sing-box-LICENSE.txt and GPL-3.0.txt)
