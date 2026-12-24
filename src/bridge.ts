@@ -12,6 +12,10 @@ export type NodeInfo = {
   traffic: number;
 };
 export type Snapshot = {
+  autoFailover: boolean;
+  lightweight: boolean;
+  health: string | null;
+  history: [ageMs: number, rx: number, tx: number][];
   version: string;
   nodes: NodeInfo[];
   selected: string | null;
@@ -34,6 +38,8 @@ export type Snapshot = {
   };
 };
 export type Change =
+  | { kind: "autoFailover" | "lightweight"; enabled: boolean }
+  | { kind: "recover" }
   | { kind: "mode"; mode: Mode }
   | { kind: "select" | "remove" | "deleteRule"; id: string }
   | { kind: "saveRule"; rule: Rule }

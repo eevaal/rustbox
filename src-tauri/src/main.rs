@@ -3,6 +3,7 @@
 mod config;
 mod engine;
 mod model;
+mod recovery;
 mod state;
 mod updater;
 mod windows;
@@ -11,12 +12,15 @@ use model::{Mode, Result, err};
 use serde_json::{Value, json};
 use state::{Change, Core, Shared};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{
-    AppHandle, Manager, State,
+    AppHandle, Manager, State, WebviewWindowBuilder, WindowEvent,
     menu::{CheckMenuItem, Menu, MenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -34,7 +38,18 @@ async fn snapshot(state: State<'_, Shared>, logs: bool) -> Result<Value> {
 }
 
 fn execute(app: &AppHandle, change: Change) -> Result<usize> {
+    let lightweight = match &change {
+        Change::Lightweight { enabled } => Some(*enabled),
+        _ => None,
+    };
     let result = state::change(app.state::<Shared>().inner(), change);
+    if result.is_ok()
+        && let Some(enabled) = lightweight
+    {
+        app.state::<TrayWindow>()
+            .enabled
+            .store(enabled, Ordering::Release);
+    }
     if let Err(e) = refresh_tray(app) {
         app.state::<Shared>().lock().unwrap().report(e)
     }
@@ -94,11 +109,58 @@ async fn browse_exe() -> Result<Option<String>> {
     .await
 }
 
+#[derive(Default)]
+struct TrayWindow {
+    enabled: AtomicBool,
+    unloading: AtomicBool,
+    opening: Mutex<()>,
+}
+
+fn restore(app: &AppHandle) -> tauri::Result<()> {
+    let state = app.state::<TrayWindow>();
+    let _guard = state.opening.lock().unwrap();
+    let win = match app.get_webview_window("main") {
+        Some(win) => win,
+        None => {
+            let win =
+                WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
+            windows::caption(win.hwnd()?.0);
+            win
+        }
+    };
+    win.show()?;
+    win.unminimize()?;
+    win.set_focus()
+}
+
 fn show(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.show();
-        let _ = win.unminimize();
-        let _ = win.set_focus();
+    // Building WebView2 synchronously in a Windows menu callback can deadlock.
+    let app = app.clone();
+    thread::spawn(move || {
+        if let Err(e) = restore(&app) {
+            app.state::<Shared>().lock().unwrap().report(err(&e));
+            rfd::MessageDialog::new()
+                .set_title("RustBox")
+                .set_description(err(e))
+                .show();
+        }
+    });
+}
+
+fn minimize(window: &tauri::Window, event: &WindowEvent) {
+    if window.label() != "main" || !matches!(event, WindowEvent::Resized(_)) {
+        return;
+    }
+    let Some(state) = window.try_state::<TrayWindow>() else {
+        return;
+    };
+    if state.enabled.load(Ordering::Acquire)
+        && window.is_minimized().unwrap_or(false)
+        && !state.unloading.swap(true, Ordering::AcqRel)
+        && let Err(e) = window.destroy()
+    {
+        state.unloading.store(false, Ordering::Release);
+        window.state::<Shared>().lock().unwrap().report(err(e));
     }
 }
 
@@ -169,6 +231,7 @@ fn main() {
         return;
     }
     tauri::Builder::default()
+        .on_window_event(minimize)
         .invoke_handler(tauri::generate_handler![
             snapshot,
             update,
@@ -183,6 +246,10 @@ fn main() {
             }
             let core =
                 Core::open(app.path().app_local_data_dir()?).map_err(std::io::Error::other)?;
+            app.manage(TrayWindow {
+                enabled: AtomicBool::new(core.data.lightweight),
+                ..Default::default()
+            });
             let shared = Arc::new(Mutex::new(core));
             app.manage(shared.clone());
             TrayIconBuilder::with_id("rustbox")
@@ -216,6 +283,23 @@ fn main() {
                 })
                 .build(app)?;
             refresh_tray(app.handle()).map_err(std::io::Error::other)?;
+            let monitor = app.handle().clone();
+            thread::spawn(move || {
+                let interval = Duration::from_secs(15);
+                let mut next = Instant::now() + interval;
+                loop {
+                    thread::sleep(next.saturating_duration_since(Instant::now()));
+                    next = Instant::now() + interval;
+                    let state = monitor.state::<Shared>();
+                    match state::check_health(&state) {
+                        Ok(true) => {
+                            let _ = refresh_tray(&monitor);
+                        }
+                        Ok(false) => {}
+                        Err(e) => state.lock().unwrap().log_failover_error(e),
+                    }
+                }
+            });
             let handle = app.handle().clone();
             thread::spawn(move || {
                 loop {
@@ -235,12 +319,81 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("RustBox failed to start")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event
-                && let Some(state) = app.try_state::<Shared>()
-                && let Err(e) = state.lock().unwrap().shutdown()
-            {
-                eprintln!("{e}")
-            }
-        });
+        .run(handle_event);
+}
+
+fn handle_event(app: &AppHandle, event: tauri::RunEvent) {
+    if let tauri::RunEvent::ExitRequested {
+        code: None,
+        ref api,
+        ..
+    } = event
+        && app
+            .state::<TrayWindow>()
+            .unloading
+            .swap(false, Ordering::AcqRel)
+    {
+        api.prevent_exit();
+    }
+    if let tauri::RunEvent::Exit = event
+        && let Some(state) = app.try_state::<Shared>()
+        && let Err(e) = state.lock().unwrap().shutdown()
+    {
+        eprintln!("{e}")
+    }
+}
+
+#[test]
+#[ignore = "requires an interactive Windows desktop with WebView2"]
+fn unload_and_restore_webview() {
+    let mut context = tauri::generate_context!();
+    context.config_mut().identifier = "app.rustbox.window-test".into();
+    context.config_mut().app.windows[0].title = "RustBox · WebView2 test".into();
+    let app = tauri::Builder::default()
+        .any_thread()
+        .manage(TrayWindow {
+            enabled: AtomicBool::new(true),
+            ..Default::default()
+        })
+        .on_window_event(minimize)
+        .build(context)
+        .unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    let handle = app.handle().clone();
+    let exit = app.run_return(move |app, event| {
+        if matches!(event, tauri::RunEvent::Ready) {
+            let handle = handle.clone();
+            let send = send.clone();
+            thread::spawn(move || {
+                let result = (|| -> Result<()> {
+                    for _ in 0..2 {
+                        handle
+                            .get_webview_window("main")
+                            .ok_or("missing window")?
+                            .minimize()
+                            .map_err(err)?;
+                        let start = Instant::now();
+                        while handle.get_webview_window("main").is_some()
+                            || handle
+                                .state::<TrayWindow>()
+                                .unloading
+                                .load(Ordering::Acquire)
+                        {
+                            if start.elapsed() > Duration::from_secs(5) {
+                                return Err("webview remained loaded".into());
+                            }
+                            thread::sleep(Duration::from_millis(20));
+                        }
+                        restore(&handle).map_err(err)?;
+                    }
+                    Ok(())
+                })();
+                send.send(result).unwrap();
+                handle.exit(0);
+            });
+        }
+        handle_event(app, event);
+    });
+    assert_eq!(exit, 0);
+    receive.try_recv().unwrap().unwrap();
 }

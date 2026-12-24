@@ -56,6 +56,10 @@ pub struct Rule {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Data {
+    #[serde(default)]
+    pub auto_failover: bool,
+    #[serde(default)]
+    pub lightweight: bool,
     pub nodes: Vec<Node>,
     pub selected: Option<String>,
     pub rules: Vec<Rule>,

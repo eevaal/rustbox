@@ -116,6 +116,61 @@ pub fn set_proxy(port: Option<u16>) -> Result<()> {
     Ok(())
 }
 
+pub fn clear_owned_proxy(port: u16) -> Result<()> {
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+        .map_err(err)?;
+    match key.get_value::<String, _>("ProxyServer") {
+        Ok(server) if server == format!("127.0.0.1:{port}") => set_proxy(None),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(err(e)),
+        _ => Ok(()),
+    }
+}
+
+pub fn recover_tunnel() -> Result<()> {
+    if !elevated()? {
+        return Err("Для восстановления сети запустите RustBox от имени администратора".into());
+    }
+    run_recovery_script(include_str!("recovery.ps1"))
+}
+
+fn run_recovery_script(script: &str) -> Result<()> {
+    use std::{os::windows::process::CommandExt, process::Command};
+    use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+    let root = std::env::var_os("SystemRoot").ok_or("Не найден SystemRoot")?;
+    let shell = std::path::Path::new(&root).join(r"System32\WindowsPowerShell\v1.0");
+    let output = Command::new(shell.join("powershell.exe"))
+        .creation_flags(CREATE_NO_WINDOW)
+        .env("PSModulePath", shell.join("Modules"))
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            script,
+        ])
+        .output()
+        .map_err(err)?;
+    if !output.status.success() {
+        return Err(format!(
+            "Восстановление сети — {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn tunnel_cleanup_is_scoped_to_our_adapter() {
+    run_recovery_script(concat!(
+        "$recover = {\n",
+        include_str!("recovery.ps1"),
+        "\n}\n",
+        include_str!("recovery.test.ps1"),
+    ))
+    .unwrap();
+}
+
 pub fn elevated() -> Result<bool> {
     unsafe {
         let mut raw = null_mut();

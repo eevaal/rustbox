@@ -20,10 +20,17 @@ import {
 } from "lucide-react";
 import { bytes, type Change, type Group, type Snapshot } from "./bridge";
 import { Programs } from "./Programs";
+import { Traffic } from "./Traffic";
 import "./styles.css";
 
 const groups = ["Default", "VPN"] as const;
-const tabs = ["Узлы", "Программы", "Соединения"] as const;
+const tabs = [
+  "Узлы",
+  "Программы",
+  "Соединения",
+  "Трафик",
+  "Настройки",
+] as const;
 
 function App() {
   const [state, show] = useState<Snapshot>();
@@ -71,6 +78,8 @@ function App() {
     confirm("");
     try {
       const count = await invoke<number>("update", { change });
+      if (change.kind === "recover")
+        notify("Проверены DNS и маршруты RustBox. Кэш DNS очищен.");
       if (change.kind === "import") {
         setUrl("");
         expand(false);
@@ -144,7 +153,12 @@ function App() {
   if (sort === "ping") nodes.sort((a, b) => rank(a.ping) - rank(b.ping));
   if (sort === "traffic") nodes.sort((a, b) => b.traffic - a.traffic);
   if (sort === "name") nodes.sort((a, b) => a.name.localeCompare(b.name));
-  const message = upgradeMessage || error || state.error || notice;
+  const message =
+    upgradeMessage ||
+    error ||
+    state.error ||
+    notice ||
+    (tab !== "Настройки" && state.health && "Auto Failover · " + state.health);
   return (
     <main className="flex h-screen flex-col overflow-hidden">
       <header className="flex items-center">
@@ -265,6 +279,64 @@ function App() {
       {message && (
         <div role="status" className="message">
           {message}
+        </div>
+      )}
+      {tab === "Трафик" && <Traffic state={state} />}
+      {tab === "Настройки" && (
+        <div className="scroll">
+          <label className="preference">
+            <div>
+              <strong>Auto Failover</strong>
+              <p>
+                Проверять узел каждые 15 секунд. После двух ошибок переключаться
+                на доступный узел той же группы. Текущие соединения прервутся.
+              </p>
+              {state.health && <span role="status">{state.health}</span>}
+            </div>
+            <input
+              type="checkbox"
+              checked={state.autoFailover}
+              disabled={busy}
+              onChange={(e) =>
+                update({ kind: "autoFailover", enabled: e.target.checked })
+              }
+            />
+          </label>
+          <label className="preference">
+            <div>
+              <strong>LightWeight Mode</strong>
+              <p>
+                При сворачивании выгружать WebView2 и оставлять RustBox в трее.
+                Подключение продолжит работать. Для открытия нажмите значок в
+                трее. Несохранённый ввод пропадёт.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={state.lightweight}
+              disabled={busy}
+              onChange={(e) =>
+                update({ kind: "lightweight", enabled: e.target.checked })
+              }
+            />
+          </label>
+          <section className="preference">
+            <div>
+              <strong>Network Recovery</strong>
+              <p>
+                После сбоя RustBox автоматически очищает оставшиеся маршруты и
+                настройки DNS своего туннеля. Для ручного восстановления
+                выберите Off и запустите RustBox от имени администратора. Кэш
+                DNS Windows будет очищен.
+              </p>
+            </div>
+            <button
+              disabled={busy || state.mode !== "Off"}
+              onClick={() => update({ kind: "recover" })}
+            >
+              <RefreshCw /> Восстановить сеть
+            </button>
+          </section>
         </div>
       )}
       {tab === "Узлы" && (
@@ -525,7 +597,11 @@ function App() {
               ? "Показано узлов · " + nodes.length
               : tab === "Программы"
                 ? "Правил · " + state.rules.length
-                : "Соединений · " + (stats?.connections.length ?? 0)}
+                : tab === "Соединения"
+                  ? "Соединений · " + (stats?.connections.length ?? 0)
+                  : tab === "Трафик"
+                    ? "Clash API · 60 с"
+                    : "Настройки сохраняются автоматически"}
         </span>
       </footer>
     </main>

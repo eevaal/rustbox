@@ -1,11 +1,12 @@
 use crate::{
     engine::{Engine, Log},
     model::{Data, Group, Mode, Result, Rule, err, import_source},
-    windows,
+    recovery, windows,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     fs::{self, File},
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -14,6 +15,9 @@ use std::{
 };
 
 pub type Shared = Arc<Mutex<Core>>;
+mod failover;
+pub use failover::check_health;
+
 pub struct Core {
     pub data: Data,
     dir: PathBuf,
@@ -21,6 +25,8 @@ pub struct Core {
     engine: Option<Engine>,
     log: Log,
     stats: Value,
+    history: VecDeque<(Instant, u64, u64)>,
+    health: failover::Health,
     error: Option<String>,
     saved: Instant,
     dirty: bool,
@@ -30,6 +36,9 @@ pub struct Core {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Change {
+    AutoFailover { enabled: bool },
+    Lightweight { enabled: bool },
+    Recover,
     Mode { mode: Mode },
     Select { id: String },
     Remove { id: String },
@@ -52,18 +61,33 @@ impl Core {
         };
         let _ = fs::remove_file(dir.join("config.json"));
         let _ = fs::remove_file(dir.join("rustbox-update.exe"));
-        Ok(Self {
+        let mut core = Self {
             data,
             dir,
             _lock: lock,
             engine: None,
             log: Log::default(),
             stats: Value::Null,
+            history: VecDeque::new(),
+            health: failover::Health::default(),
             error: None,
             saved: Instant::now(),
             dirty: false,
             closed: false,
-        })
+        };
+        if let Err(e) = core.recover(false) {
+            core.report(e);
+        }
+        Ok(core)
+    }
+    fn recover(&mut self, manual: bool) -> Result<()> {
+        if self.engine.is_some() {
+            return Err("Перед восстановлением сети включите Off".into());
+        }
+        if recovery::recover(&self.dir, manual)? {
+            self.log.push("Выполнено восстановление сети".into());
+        }
+        Ok(())
     }
     fn save(&mut self) -> Result<()> {
         let tmp = self.dir.join("profiles.tmp");
@@ -93,14 +117,30 @@ impl Core {
                 })
             })
             .collect();
+        let now = Instant::now();
+        let history: Vec<_> = self
+            .history
+            .iter()
+            .map(|(time, rx, tx)| (now.duration_since(*time).as_millis(), rx, tx))
+            .filter(|(age, _, _)| *age <= 60_000)
+            .collect();
         json!({"version":env!("CARGO_PKG_VERSION"),"nodes":nodes,"mode":self.mode(),"selected":self.data.selected,"rules":self.data.rules,
+            "autoFailover":self.data.auto_failover,"lightweight":self.data.lightweight,"history":history,
+            "health":self.health.message,
             "logs":if logs{self.log.lines()}else{vec![]},"stats":self.stats,"error":self.error})
     }
 
-    fn stop(&mut self) -> Result<()> {
+    fn detach(&mut self) {
         self.engine.take();
         self.stats = Value::Null;
-        windows::set_proxy(None)
+        self.history.clear();
+        self.health.reset();
+    }
+    fn stop(&mut self) -> Result<()> {
+        let mode = self.mode();
+        self.detach();
+        windows::set_proxy(None)?;
+        recovery::finish(&self.dir, mode)
     }
     pub fn shutdown(&mut self) -> Result<()> {
         if self.closed {
@@ -135,8 +175,19 @@ impl Core {
         if self.engine.is_some() {
             self.stop()?
         }
-        let engine = Engine::launch(&self.dir, &self.data, mode, &self.log)?;
+        if mode == Mode::TUN {
+            self.recover(false)?;
+            recovery::arm(&self.dir, None)?;
+        }
+        let engine = Engine::launch(&self.dir, &self.data, mode, &self.log).inspect_err(|_| {
+            if mode == Mode::TUN
+                && let Err(e) = self.recover(false)
+            {
+                self.log.push(e);
+            }
+        })?;
         if mode == Mode::Proxy {
+            recovery::arm(&self.dir, Some(engine.config.mixed))?;
             windows::set_proxy(Some(engine.config.mixed)).inspect_err(|_| {
                 let _ = windows::set_proxy(None);
             })?;
@@ -151,7 +202,17 @@ impl Core {
         self.error = None;
         let mut next = self.data.clone();
         let mut count = 0;
+        let settings = matches!(
+            change,
+            Change::AutoFailover { .. } | Change::Lightweight { .. }
+        );
         match change {
+            Change::Recover => {
+                self.recover(true)?;
+                return Ok(0);
+            }
+            Change::AutoFailover { enabled } => next.auto_failover = enabled,
+            Change::Lightweight { enabled } => next.lightweight = enabled,
             Change::Mode { mode } => {
                 self.connect(mode)?;
                 return Ok(0);
@@ -188,7 +249,11 @@ impl Core {
             self.data = prev;
             return Err(e);
         }
-        if mode != Mode::Off {
+        if settings {
+            if prev.auto_failover != self.data.auto_failover {
+                self.health.reset();
+            }
+        } else if mode != Mode::Off {
             let target = if self.data.nodes.is_empty() {
                 Mode::Off
             } else {
@@ -209,6 +274,14 @@ impl Core {
         match engine.child.try_wait() {
             Ok(None) => match engine.sample() {
                 Ok((stats, bytes)) => {
+                    if self.history.len() >= 61 {
+                        self.history.pop_front();
+                    }
+                    self.history.push_back((
+                        Instant::now(),
+                        stats["rx"].as_u64().unwrap(),
+                        stats["tx"].as_u64().unwrap(),
+                    ));
                     self.stats = stats;
                     if let Some(n) = self
                         .data
@@ -232,11 +305,12 @@ impl Core {
                 }
             },
             status => {
-                let e = self
-                    .stop()
-                    .err()
-                    .unwrap_or_else(|| format!("sing-box остановлен. {status:?}"));
-                self.report(e)
+                self.detach();
+                let mut message = format!("sing-box остановлен. {status:?}");
+                if let Err(error) = self.recover(false) {
+                    message.push_str(&format!(" · {error}"));
+                }
+                self.report(message)
             }
         }
     }
@@ -314,6 +388,35 @@ pub fn test_nodes(shared: &Shared, ids: Vec<String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn options_and_recent_traffic_survive_window_recreation() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = Core::open(dir.path().into()).unwrap();
+        core.data = serde_json::from_value(json!({"nodes":[],"rules":[],"selected":null})).unwrap();
+        assert!(!core.data.auto_failover && !core.data.lightweight);
+        core.data = crate::model::fixture();
+        let engine = Engine::launch(dir.path(), &core.data, Mode::Proxy, &core.log).unwrap();
+        let pid = engine.child.id();
+        core.engine = Some(engine);
+        core.history
+            .push_back((Instant::now() - std::time::Duration::from_secs(65), 1, 2));
+        core.tick();
+        core.apply(Change::AutoFailover { enabled: true }, None)
+            .unwrap();
+        core.apply(Change::Lightweight { enabled: true }, None)
+            .unwrap();
+        assert!(core.apply(Change::Recover, None).is_err());
+        assert_eq!(core.engine.as_ref().unwrap().child.id(), pid);
+        let view = core.view(false);
+        assert_eq!(view["history"].as_array().unwrap().len(), 1);
+        assert_eq!(view["history"][0][1], view["stats"]["rx"]);
+        assert_eq!(view["history"][0][2], view["stats"]["tx"]);
+        core.detach();
+        assert!(core.history.is_empty());
+        drop(core);
+        let core = Core::open(dir.path().into()).unwrap();
+        assert!(core.data.auto_failover && core.data.lightweight);
+    }
     #[test]
     fn import_from_local_subscription_and_test_while_off() {
         use std::{

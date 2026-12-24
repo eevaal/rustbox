@@ -33,7 +33,15 @@ The packages are unsigned, so Windows SmartScreen may show a warning. The instal
 - **URL Test** checks the filtered list through the Clash API using `https://www.gstatic.com/generate_204`. Click a latency value to test a single node. In **Off** mode, RustBox starts a temporary engine without enabling the system proxy.
 - In **Программы** (Apps), pick a running process, browse for an executable, or enter an executable name. Full paths take priority over names. Use **direct** to bypass the proxy, **proxy** to use the selected node, or **block** to reject connections.
 - **Соединения** (Connections) offers quick rules when the engine identifies a process. Right-click the tray icon to switch nodes or modes.
-- Switching nodes, importing profiles, or editing rules while connected restarts the engine, interrupts connections, and resets session statistics. Each node’s traffic includes all Clash API traffic while that node was selected, including direct connections.
+- Manually switching nodes, importing profiles, or editing rules while connected restarts the engine, interrupts connections, and resets session statistics. Each node’s traffic includes all Clash API traffic while that node was selected, including direct connections.
+
+## Traffic and settings
+
+**Трафик** shows the last 60 seconds of download and upload rates, peak speeds, and session totals. Hover to inspect a sample. RustBox keeps sampling once a second in the tray.
+
+- **Auto Failover** runs URL Test at 15-second intervals. After two consecutive failures, RustBox tests up to four other nodes in the same group per round and selects the fastest reachable one. If none respond, checks continue. Switching interrupts connections and preserves session totals.
+- **LightWeight Mode** unloads WebView2 on minimize. Click the tray icon to reopen the window. Unsaved input is lost. Closing the window exits RustBox. Both options start disabled under **Настройки** (Settings).
+- **Network Recovery** runs after an engine crash or on the next launch after a RustBox crash. It checks proxy ownership before disabling a stale proxy. For TUN, run as administrator to clear RustBox tunnel DNS settings, leftover tunnel routes, and the Windows DNS cache. To retry manually, choose **Off → Настройки → Восстановить сеть**.
 
 ## Updates
 

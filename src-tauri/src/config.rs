@@ -82,7 +82,7 @@ impl Config {
         let mut outbounds = vec![
             json!({"type":"direct","tag":"direct"}),
             json!({
-                "type":"selector","tag":"proxy","default":active,
+                "type":"selector","tag":"proxy","default":active,"interrupt_exist_connections":true,
                 "outbounds":data.nodes.iter().map(|n|&n.id).collect::<Vec<_>>()
             }),
         ];

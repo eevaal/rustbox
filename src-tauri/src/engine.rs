@@ -49,6 +49,17 @@ pub struct Api {
     secret: String,
 }
 impl Api {
+    pub fn select(&self, id: &str) -> Result<()> {
+        self.client
+            .put(format!("{}/proxies/proxy", self.base))
+            .bearer_auth(&self.secret)
+            .json(&json!({"name":id}))
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| err(e.without_url()))?;
+        Ok(())
+    }
+
     fn get(&self, path: &str) -> RequestBuilder {
         self.client
             .get(format!("{}/{}", self.base, path))
@@ -208,6 +219,15 @@ mod tests {
             .json::<Value>()
             .unwrap();
         assert_eq!(info["now"], data.nodes[0].id);
+        e.api.select(&data.nodes[1].id).unwrap();
+        let switched = e
+            .api
+            .get("proxies/proxy")
+            .send()
+            .unwrap()
+            .json::<Value>()
+            .unwrap();
+        assert_eq!(switched["now"], data.nodes[1].id);
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", server.local_addr().unwrap());
         let (release, wait) = std::sync::mpsc::channel::<()>();
