@@ -1,0 +1,86 @@
+# RustBox
+
+[Русский](README.md) · [English](README.en.md) · **简体中文**
+
+RustBox 是适用于 Windows 10 和 11 x64 的 [sing-box](https://github.com/SagerNet/sing-box) 客户端。你可以导入 VLESS 和 Hysteria2 节点、比较延迟，并为每个应用选择直连、代理或阻止联网。软件界面目前使用俄语，本文保留了按钮的俄文原名，方便对照操作。
+
+**[下载 Windows x64 版](https://github.com/eevaal/rustbox/releases/latest)** · [首次连接](#首次连接) · [从源码构建](#开发环境)
+
+## 安装
+
+在发布页展开 **Assets**。安装版和便携版都已包含 sing-box。
+
+| 文件 | 使用方法 |
+| --- | --- |
+| `*-setup.exe` | 运行安装程序，仅为当前用户安装。如果系统缺少 WebView2，安装程序会联网下载。 |
+| `*-portable.zip` | 完整解压后运行 `rustbox.exe`。请将 `sing-box.exe` 保留在同一目录中。系统需要安装 WebView2。 |
+| `SHA256SUMS.txt` | 在下载目录中打开 PowerShell，运行 `Get-FileHash .\RustBox_*`，将下载文件的 SHA-256 与清单中的对应值进行比对。 |
+
+安装包没有数字签名，Windows SmartScreen 可能会显示警告。安装版和便携版共用 LocalAppData 中的配置数据。
+
+## 首次连接
+
+1. 选择 **Default** 或 **VPN** 分组，点击 **Импорт**（导入）。输入订阅地址，或先复制节点链接，再点击 **Из буфера**（从剪贴板导入）。
+2. 点击 **URL Test** 检查节点是否可用。点击节点名称选中节点。
+3. 对于遵循 Windows 系统代理设置的应用，选择 **Proxy**。如果需要按应用分流，建议以管理员身份运行 RustBox 并开启 **TUN**。
+
+> **注意** — 切换到 **Off** 或退出 RustBox 会关闭 Windows 系统代理，不会恢复之前的代理设置。如果程序异常退出，可在程序目录中运行 `.\rustbox.exe --reset-proxy` 关闭代理。
+
+## 节点与分流
+
+- 订阅支持每行一个链接的纯文本和 Base64。建议使用 HTTPS。RustBox 不保存订阅地址。
+- 可以按名称或标签搜索，按分组或协议筛选，隐藏不可用节点，并按延迟或流量排序。内置的 Twemoji Country Flags 字体可离线显示国旗表情。
+- **URL Test** 通过 Clash API 向 `https://www.gstatic.com/generate_204` 发起请求，测试筛选后的节点。点击延迟值可单独测试一个节点。在 **Off** 模式下，RustBox 会临时启动内核，不会开启系统代理。
+- 在 **Программы**（应用程序）中，可选择运行中的进程、浏览可执行文件或手动输入文件名。完整路径规则优先于文件名规则。**direct** 表示直连，**proxy** 表示通过所选节点连接，**block** 表示阻止连接。
+- 在 **Соединения**（连接）中，如果内核识别出进程，即可为该进程快速添加规则。右键点击系统托盘图标可切换模式和节点。
+- 连接期间切换节点、导入配置或修改规则会重启内核，中断现有连接并重置本次会话的统计数据。节点流量取自选中该节点期间的 Clash API 总计数，包含直连流量。
+
+## 应用内更新
+
+从 0.1.1 版开始，点击 **Журнал**（日志）旁的 **Обновить**（更新）即可检查最新稳定版。如果有新版本，RustBox 会立即下载、安装并自动重启。重启后处于 **Off** 模式。从 0.1.0 升级时需要先手动安装一次。
+
+RustBox 通过 HTTPS 获取 GitHub 发布信息，核对文件大小和 SHA-256，然后保存配置、停止 sing-box 并关闭系统代理。安装版自动运行 NSIS 更新程序。便携版需要对所在目录有写入权限，请保留文件名 `rustbox.exe`。如果文件替换或启动失败，便携版会尝试恢复原有文件。
+
+## 数据与进程
+
+- `model.rs` 解析链接。`state.rs` 将节点、分组、当前选择和规则保存到 `%LOCALAPPDATA%/app.rustbox.desktop/profiles.dat`，并使用 Windows DPAPI 为当前用户保护这些数据。
+- `config.rs` 生成含有明文凭据的临时文件 `config.json`，每次启动内核前都会执行 `sing-box.exe check -c`。正常停止时会删除该文件，异常退出后可能残留。请勿公开这两个文件。
+- `engine.rs` 使用随机密钥访问 `127.0.0.1` 上的 Clash API。内存中保留最近 300 行日志，其中可能包含连接地址。
+- `windows.rs` 管理系统代理，并将无控制台窗口的内核进程绑定到 Windows Job Object。关闭句柄时，系统会终止该进程。
+
+## 开发环境
+
+界面使用 React、TypeScript 和 Tailwind CSS，在 WebView2 中运行。前端通过 Tauri v2 命令调用 Rust 后端，管理配置、进程和 Windows 设置。
+
+1. 安装 Node.js 24、稳定版 Rust MSVC x64、带 C++ 工具和 Windows SDK 的 Visual Studio Build Tools，以及 WebView2。
+2. 下载 [Windows amd64 版 sing-box 1.14.11](https://github.com/SagerNet/sing-box/releases/tag/v1.14.11)，将可执行文件放到 `src-tauri/bin/sing-box.exe`。内核需要支持 Clash API、QUIC 和 TUN。
+3. 在仓库根目录依次运行 `npm ci` 和 `npm run tauri dev`。
+
+### 检查与测试
+
+```powershell
+npm run build
+cd src-tauri
+cargo check
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+测试使用本地 sing-box 验证两种模式的配置、本地订阅、数据存储、HTTP 转发、Clash API 和进程清理。测试不会启用系统代理或修改 TUN 路由。
+
+### 打包与发布
+
+在仓库根目录运行 `npm ci` 后执行 `npm run release`。如果本地没有 sing-box，脚本会下载官方 1.14.11 版并校验 SHA-256。如果校验失败，脚本会停止并保留本地文件。安装程序、便携版 ZIP 和校验文件会生成在 `release/` 目录下。两种软件包均包含许可证和列出源码链接的 `SOURCES.txt`。
+
+推送新的版本标签会触发 [Windows release](https://github.com/eevaal/rustbox/actions/workflows/release.yml)。GitHub Actions 在构建环境中设置版本号，完成构建、测试、ZIP 和 SHA-256 校验后发布三个文件。`v1.2.3-rc.1` 这样的标签会创建预发布版本。发布稳定版时，请选择尚未使用的版本号。
+
+```powershell
+git tag -a v1.2.3 -m "RustBox v1.2.3"
+git push origin v1.2.3
+```
+
+如需仅构建而不发布，请选择 **Actions → Windows release → Run workflow**。留空 `tag` 时使用 `tauri.conf.json` 中的版本号，也可填入测试版本号。构建产物 `windows-x64` 保留 14 天。
+
+## 许可证
+
+RustBox 使用 [MIT 许可证](LICENSE)。另请参阅 [sing-box 许可证](https://github.com/SagerNet/sing-box/blob/v1.14.11/LICENSE) 和 [第三方组件说明](src-tauri/licenses/SOURCES.txt)。
