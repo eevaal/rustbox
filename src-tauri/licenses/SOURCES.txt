@@ -1,0 +1,10 @@
+RustBox
+https://github.com/eevaal/rustbox
+License: MIT (RustBox-LICENSE.txt)
+
+The bundled sing-box.exe is a separate, unmodified Windows amd64 executable.
+sing-box 1.14.11
+License: GPL-3.0-or-later (sing-box-LICENSE.txt and GPL-3.0.txt)
+Release: https://github.com/SagerNet/sing-box/releases/tag/v1.14.11
+Source: https://github.com/SagerNet/sing-box/archive/dd41fd809165ededc39f55d8017713cc7a223b30.zip
+SHA-256 of sing-box.exe: 221a7ecb4e3caa723f77976ed4e085d625f54d776d1425492aeef4a90cb814d6

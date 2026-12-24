@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "release": "powershell.exe -NoProfile -NonInteractive -File scripts/release.ps1"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.8.0",
