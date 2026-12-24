@@ -17,7 +17,7 @@ pub fn binary() -> Result<PathBuf> {
     if exe.is_file() {
         return Ok(exe);
     }
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, test))]
     {
         let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("bin/sing-box.exe");
         if dev.is_file() {

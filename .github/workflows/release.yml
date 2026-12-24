@@ -1,0 +1,113 @@
+name: Windows release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional version to test (e.g. v0.2.0-rc.1). Manual runs never publish.'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Set version in the runner checkout
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: node scripts/set-release-version.mjs "$env:RELEASE_TAG"
+
+      - name: Select stable Rust for Windows x64
+        run: rustup default stable-x86_64-pc-windows-msvc
+
+      - run: npm ci
+
+      - name: Build NSIS installer and portable ZIP with verified sing-box
+        run: npm run release
+
+      - name: Test with the bundled engine
+        run: cargo test --locked --release --manifest-path src-tauri/Cargo.toml
+
+      - name: Check release files
+        shell: bash
+        working-directory: release
+        run: |
+          set -euo pipefail
+          tr -d '\r' < SHA256SUMS.txt | sha256sum --check --strict
+          unzip -tq RustBox_*_x64-portable.zip
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: |
+            release/RustBox_*_x64-setup.exe
+            release/RustBox_*_x64-portable.zip
+            release/SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          path: release
+
+      - name: Verify tag and publish the three assets
+        working-directory: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          setup="RustBox_${version}_x64-setup.exe"
+          portable="RustBox_${version}_x64-portable.zip"
+          test -s "$setup"
+          test -s "$portable"
+          tr -d '\r' < SHA256SUMS.txt | sha256sum --check --strict
+          current="$(gh api "repos/$GH_REPO/commits/$GITHUB_REF" --jq .sha)"
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag changed after the build started."
+            exit 1
+          fi
+          flags=()
+          if [[ "$version" == *-* ]]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$tag" --verify-tag --title "RustBox $tag" \
+            --generate-notes "${flags[@]}" \
+            --notes "Windows x64 · sing-box входит в обе сборки. Для установки запустите EXE или распакуйте ZIP целиком. Для TUN нужны права администратора. Сборка без цифровой подписи." \
+            "$setup" "$portable" SHA256SUMS.txt
