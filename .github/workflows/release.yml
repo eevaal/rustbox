@@ -46,7 +46,8 @@ jobs:
       - run: npm ci
 
       - name: Build NSIS installer and portable ZIP with verified sing-box
-        run: npm run release
+        shell: pwsh
+        run: ./scripts/release.ps1
 
       - name: Test with the bundled engine
         run: cargo test --locked --release --manifest-path src-tauri/Cargo.toml
