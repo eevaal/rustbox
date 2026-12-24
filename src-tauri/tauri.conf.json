@@ -11,9 +11,18 @@
   },
   "app": {
     "windows": [
-      { "title": "RustBox", "width": 1060, "height": 700, "minWidth": 800, "minHeight": 530, "backgroundColor": "#030C13" }
+      {
+        "title": "RustBox",
+        "width": 1060,
+        "height": 700,
+        "minWidth": 800,
+        "minHeight": 530,
+        "backgroundColor": "#030C13"
+      }
     ],
-    "security": { "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:" }
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+    }
   },
   "bundle": { "active": true, "targets": ["nsis"], "icon": ["icons/icon.ico"] }
 }
