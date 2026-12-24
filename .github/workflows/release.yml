@@ -52,13 +52,29 @@ jobs:
       - name: Test with the bundled engine
         run: cargo test --locked --release --manifest-path src-tauri/Cargo.toml
 
-      - name: Check release files
+      - name: Check release checksums
         shell: bash
         working-directory: release
         run: |
           set -euo pipefail
           tr -d '\r' < SHA256SUMS.txt | sha256sum --check --strict
-          unzip -tq RustBox_*_x64-portable.zip
+
+      - name: Verify portable ZIP against the release build
+        shell: pwsh
+        run: |
+          $zip = Get-Item release/RustBox_*_x64-portable.zip
+          $dir = Join-Path $env:RUNNER_TEMP 'portable-check'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dir
+          $config = Get-Content -Raw src-tauri/tauri.release.conf.json | ConvertFrom-Json
+          $files = @('rustbox.exe') + @($config.bundle.resources.PSObject.Properties.Value)
+          if (@(Get-ChildItem $dir -Recurse -Force -File).Count -ne $files.Count) {
+            throw 'Unexpected portable ZIP contents'
+          }
+          foreach ($file in $files) {
+            $source = Get-FileHash -LiteralPath "src-tauri/target/release/$file"
+            $packed = Get-FileHash -LiteralPath (Join-Path $dir $file)
+            if ($source.Hash -ne $packed.Hash) { throw "ZIP mismatch: $file" }
+          }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
