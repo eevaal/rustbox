@@ -1,0 +1,23 @@
+.subscription-editor {
+  display: grid;
+  align-items: center;
+  grid-template-columns:
+    minmax(100px, 1fr) minmax(165px, 2fr)
+    auto auto auto 30px;
+  gap: 8px;
+  padding: 10px 20px;
+  border-bottom: var(--border);
+  background: var(--surface);
+}
+.subscription-editor small {
+  grid-column: 1 / -1;
+}
+.subscription-row {
+  grid-template-columns: minmax(70px, 1fr) 70px 48px 120px 112px 138px 90px;
+}
+@media (max-width: 900px) {
+  .subscription-row {
+    grid-template-columns: minmax(70px, 1fr) 54px 36px 98px 96px 130px 90px;
+    gap: 7px;
+  }
+}

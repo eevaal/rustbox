@@ -1,0 +1,52 @@
+.gridline .inspect-row {
+  grid-column: span 3;
+  display: grid;
+  grid-template-columns: subgrid;
+  gap: inherit;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  text-align: left;
+  background: transparent;
+  color: inherit;
+}
+.inspect-row[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.inspector {
+  max-height: 36vh;
+  flex: none;
+  overflow: auto;
+  background: var(--surface);
+  border-top: var(--border);
+  padding: 4px 20px 10px;
+}
+.inspector dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 24px;
+}
+.inspector dl > div {
+  display: grid;
+  grid-template-columns: 118px minmax(0, 1fr);
+  gap: 8px;
+}
+.inspector dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.inspector dd {
+  overflow-wrap: anywhere;
+}
+.diagnostic-line {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 140px 92px 1fr;
+  gap: 12px;
+  min-height: 38px;
+  border-bottom: var(--border);
+  padding: 6px 20px;
+}
+.diagnostic-line > :last-child {
+  color: var(--muted);
+}

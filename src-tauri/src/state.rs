@@ -16,6 +16,8 @@ use std::{
 
 pub type Shared = Arc<Mutex<Core>>;
 mod failover;
+pub mod subscriptions;
+pub mod tools;
 pub use failover::check_health;
 
 pub struct Core {
@@ -36,15 +38,51 @@ pub struct Core {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Change {
-    AutoFailover { enabled: bool },
-    Lightweight { enabled: bool },
+    Favorite {
+        id: String,
+        enabled: bool,
+    },
+    Profile {
+        profile: crate::preferences::Profile,
+    },
+    CopyProfile {
+        profile: crate::preferences::Profile,
+    },
+    Theme {
+        theme: crate::preferences::Theme,
+    },
+    Route {
+        action: crate::routing::RouteChange,
+    },
+    Subscription {
+        action: subscriptions::Action,
+    },
+    AutoFailover {
+        enabled: bool,
+    },
+    Lightweight {
+        enabled: bool,
+    },
     Recover,
-    Mode { mode: Mode },
-    Select { id: String },
-    Remove { id: String },
-    SaveRule { rule: Rule },
-    DeleteRule { id: String },
-    Import { group: Group, url: Option<String> },
+    Mode {
+        mode: Mode,
+    },
+    Select {
+        id: String,
+    },
+    Remove {
+        id: String,
+    },
+    SaveRule {
+        rule: Rule,
+    },
+    DeleteRule {
+        id: String,
+    },
+    Import {
+        group: Group,
+        url: Option<String>,
+    },
 }
 
 impl Core {
@@ -75,6 +113,9 @@ impl Core {
             dirty: false,
             closed: false,
         };
+        if core.data.theme.validate().is_err() {
+            core.data.theme = Default::default();
+        }
         if let Err(e) = core.recover(false) {
             core.report(e);
         }
@@ -113,7 +154,7 @@ impl Core {
             .map(|n| {
                 json!({
                     "name":n.name,"protocol":n.protocol,"group":n.group,"tags":n.tags,
-                    "id":n.id,"ping":n.ping,"traffic":n.traffic
+                    "id":n.id,"ping":n.ping,"traffic":n.traffic,"favorite":n.favorite
                 })
             })
             .collect();
@@ -127,6 +168,9 @@ impl Core {
         json!({"version":env!("CARGO_PKG_VERSION"),"nodes":nodes,"mode":self.mode(),"selected":self.data.selected,"rules":self.data.rules,
             "autoFailover":self.data.auto_failover,"lightweight":self.data.lightweight,"history":history,
             "health":self.health.message,
+            "profile":self.data.profiles.active,"profiles":self.data.profile_summaries(),
+            "theme":self.data.theme,"routes":self.data.routes,
+            "subscriptions":subscriptions::view(&self.data),"diagnostics":tools::diagnostics(self),
             "logs":if logs{self.log.lines()}else{vec![]},"stats":self.stats,"error":self.error})
     }
 
@@ -202,11 +246,37 @@ impl Core {
         self.error = None;
         let mut next = self.data.clone();
         let mut count = 0;
-        let settings = matches!(
+        let reconnect = !matches!(
             change,
-            Change::AutoFailover { .. } | Change::Lightweight { .. }
+            Change::AutoFailover { .. }
+                | Change::Lightweight { .. }
+                | Change::Favorite { .. }
+                | Change::Theme { .. }
+                | Change::CopyProfile { .. }
         );
         match change {
+            Change::Subscription { .. } => {
+                return Err("Для подписок требуется фоновое обновление".into());
+            }
+            Change::Favorite { id, enabled } => {
+                next.nodes
+                    .iter_mut()
+                    .find(|node| node.id == id)
+                    .ok_or("Узел не найден")?
+                    .favorite = enabled;
+            }
+            Change::Theme { theme } => {
+                theme.validate()?;
+                next.theme = theme;
+            }
+            Change::Profile { profile } => {
+                if profile == next.profiles.active {
+                    return Ok(0);
+                }
+                next.switch_profile(profile);
+            }
+            Change::CopyProfile { profile } => next.copy_profile(profile)?,
+            Change::Route { action } => crate::routing::apply(&mut next.routes, action)?,
             Change::Recover => {
                 self.recover(true)?;
                 return Ok(0);
@@ -243,17 +313,25 @@ impl Core {
                 count = next.add(&body.ok_or("Нет подписки")?, group)?
             }
         }
+        self.commit_data(next, reconnect)?;
+        Ok(count)
+    }
+
+    pub(super) fn commit_data(&mut self, mut next: Data, reconnect: bool) -> Result<()> {
+        if self.closed {
+            return Err("RustBox закрывается".into());
+        }
+        next.repair_selections();
         let mode = self.mode();
         let prev = std::mem::replace(&mut self.data, next);
         if let Err(e) = self.save() {
             self.data = prev;
             return Err(e);
         }
-        if settings {
-            if prev.auto_failover != self.data.auto_failover {
-                self.health.reset();
-            }
-        } else if mode != Mode::Off {
+        if prev.auto_failover != self.data.auto_failover {
+            self.health.reset();
+        }
+        if reconnect && mode != Mode::Off {
             let target = if self.data.nodes.is_empty() {
                 Mode::Off
             } else {
@@ -261,11 +339,17 @@ impl Core {
             };
             if let Err(e) = self.connect(target) {
                 self.data = prev;
-                self.save()?;
+                let saved = self.save();
+                if self.mode() == Mode::Off
+                    && let Err(restore) = self.connect(mode)
+                {
+                    return Err(format!("{e} · Не удалось вернуть подключение — {restore}"));
+                }
+                saved?;
                 return Err(e);
             }
         }
-        Ok(count)
+        Ok(())
     }
     pub fn tick(&mut self) {
         let Some(engine) = self.engine.as_mut() else {
@@ -317,6 +401,9 @@ impl Core {
 }
 
 pub fn change(shared: &Shared, change: Change) -> Result<usize> {
+    if let Change::Subscription { action } = change {
+        return subscriptions::change(shared, action);
+    }
     let body = if let Change::Import { ref url, .. } = change {
         Some(import_source(url.clone())?)
     } else {
@@ -388,6 +475,48 @@ pub fn test_nodes(shared: &Shared, ids: Vec<String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn profile_changes_round_trip_through_the_command_schema_and_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = Core::open(dir.path().into()).unwrap();
+        core.data = crate::model::fixture();
+        let first = core.data.nodes[0].id.clone();
+        let second = core.data.nodes[1].id.clone();
+        let shared = Arc::new(Mutex::new(core));
+        let send = |value| change(&shared, serde_json::from_value(value).unwrap()).unwrap();
+        send(json!({"kind":"favorite","id":second,"enabled":true}));
+        send(json!({"kind":"theme","theme":{"bg":4,"surface":3,"line":2,"text":0,"muted":1}}));
+        send(json!({"kind":"profile","profile":"games"}));
+        send(json!({"kind":"select","id":second}));
+        send(json!({"kind":"route","action":{"op":"save","rule":{
+            "id":"","enabled":true,"kind":"any","value":"","ports":"443","network":"udp","action":"block"
+        }}}));
+        send(json!({"kind":"copyProfile","profile":"work"}));
+        send(json!({"kind":"profile","profile":"default"}));
+        drop(shared);
+        let mut core = Core::open(dir.path().into()).unwrap();
+        let view = core.view(false);
+        assert_eq!(view["selected"], first);
+        assert_eq!(view["nodes"][1]["favorite"], true);
+        assert_eq!(view["theme"]["bg"], 4);
+        assert_eq!(view["routes"], json!([]));
+        assert_eq!(view["rules"].as_array().unwrap().len(), 3);
+        core.apply(
+            Change::Profile {
+                profile: crate::preferences::Profile::Work,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(core.data.rules.is_empty());
+        assert_eq!(core.data.selected.as_ref(), Some(&second));
+        let config = crate::config::Config::checked(dir.path(), &core.data, Mode::Proxy).unwrap();
+        let content: Value =
+            serde_json::from_slice(&fs::read(config.path.as_path()).unwrap()).unwrap();
+        assert_eq!(content["route"]["rules"][0]["action"], "reject");
+        assert_eq!(content["outbounds"][1]["default"], second);
+    }
+
     #[test]
     fn options_and_recent_traffic_survive_window_recreation() {
         let dir = tempfile::tempdir().unwrap();

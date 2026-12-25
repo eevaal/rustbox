@@ -1,8 +1,19 @@
+import type { RouteChange, RouteRule } from "./RuleEditor";
+import type { SubscriptionAction, SubscriptionInfo } from "./Subscriptions";
+import type { ConnectionInfo } from "./Connections";
+import type { DiagnosticsInfo } from "./Diagnostics";
+
+export type Profile = "default" | "work" | "games" | "browser";
+export type Theme = Record<
+  "bg" | "surface" | "line" | "text" | "muted",
+  number
+>;
 export type Group = "Default" | "VPN";
 export type Mode = "Off" | "Proxy" | "TUN";
 export type Action = "direct" | "proxy" | "block";
 export type Rule = { id: string; target: string; action: Action };
 export type NodeInfo = {
+  favorite: boolean;
   id: string;
   name: string;
   protocol: string;
@@ -12,6 +23,18 @@ export type NodeInfo = {
   traffic: number;
 };
 export type Snapshot = {
+  profile: Profile;
+  profiles: {
+    profile: Profile;
+    selected: string | null;
+    rules: number;
+    routes: number;
+    autoFailover: boolean;
+  }[];
+  theme: Theme;
+  routes: RouteRule[];
+  subscriptions: SubscriptionInfo[];
+  diagnostics: DiagnosticsInfo;
   autoFailover: boolean;
   lightweight: boolean;
   health: string | null;
@@ -28,16 +51,15 @@ export type Snapshot = {
     tx: number;
     down: number;
     up: number;
-    connections: {
-      id: string;
-      path: string;
-      host: string;
-      down: number;
-      up: number;
-    }[];
+    connections: ConnectionInfo[];
   };
 };
 export type Change =
+  | { kind: "favorite"; id: string; enabled: boolean }
+  | { kind: "profile" | "copyProfile"; profile: Profile }
+  | { kind: "theme"; theme: Theme }
+  | { kind: "route"; action: RouteChange }
+  | { kind: "subscription"; action: SubscriptionAction }
   | { kind: "autoFailover" | "lightweight"; enabled: boolean }
   | { kind: "recover" }
   | { kind: "mode"; mode: Mode }

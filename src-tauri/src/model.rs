@@ -29,6 +29,10 @@ pub enum Group {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Node {
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub subscription: Option<String>,
     pub id: String,
     pub name: String,
     pub protocol: String,
@@ -56,6 +60,14 @@ pub struct Rule {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Data {
+    #[serde(default)]
+    pub profiles: crate::preferences::Profiles,
+    #[serde(default)]
+    pub theme: crate::preferences::Theme,
+    #[serde(default)]
+    pub routes: Vec<crate::routing::RouteRule>,
+    #[serde(default)]
+    pub subscriptions: Vec<crate::state::subscriptions::Subscription>,
     #[serde(default)]
     pub auto_failover: bool,
     #[serde(default)]
@@ -250,6 +262,8 @@ fn parse(line: &str, group: Group) -> Result<Node> {
         name
     };
     Ok(Node {
+        favorite: false,
+        subscription: None,
         id,
         name,
         protocol,

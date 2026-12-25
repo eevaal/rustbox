@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import {
@@ -15,10 +21,22 @@ import {
   Search,
   Server,
   SquareTerminal,
+  Star,
   Trash2,
   X,
 } from "lucide-react";
-import { bytes, type Change, type Group, type Snapshot } from "./bridge";
+import {
+  bytes,
+  type Change,
+  type Group,
+  type Profile,
+  type Snapshot,
+} from "./bridge";
+import { Profiles, ThemeEditor, applyTheme, names } from "./Preferences";
+import { Diagnostics } from "./Diagnostics";
+import { Connections } from "./Connections";
+import { RuleEditor } from "./RuleEditor";
+import { Subscriptions } from "./Subscriptions";
 import { Programs } from "./Programs";
 import { Traffic } from "./Traffic";
 import "./styles.css";
@@ -26,15 +44,21 @@ import "./styles.css";
 const groups = ["Default", "VPN"] as const;
 const tabs = [
   "Узлы",
-  "Программы",
+  "Правила",
   "Соединения",
   "Трафик",
+  "Диагностика",
   "Настройки",
 ] as const;
+const settings = ["Основные", "Профили", "Подписки", "Оформление"] as const;
+const ruleTabs = ["Программы", "Маршрутизация"] as const;
 
 function App() {
   const [state, show] = useState<Snapshot>();
   const [tab, open] = useState<(typeof tabs)[number]>("Узлы");
+  const [section, configure] = useState<(typeof settings)[number]>("Основные");
+  const [editor, edit] = useState<(typeof ruleTabs)[number]>("Программы");
+  const [favorites, starred] = useState(false);
   const [group, choose] = useState<Group>("Default");
   const [query, search] = useState("");
   const [protocol, filter] = useState("");
@@ -43,6 +67,7 @@ function App() {
   const [logs, toggle] = useState(false);
   const [importing, expand] = useState(false);
   const [url, setUrl] = useState("");
+  const [draft, setDraft] = useState<{ url: string; group: Group }>();
   const [busy, wait] = useState(false);
   const [upgrade, setUpgrade] = useState("");
   const [upgradeMessage, setUpgradeMessage] = useState("");
@@ -52,6 +77,9 @@ function App() {
   const [remove, confirm] = useState("");
   const log = useRef<HTMLPreElement>(null);
   const sequence = useRef(0);
+  useLayoutEffect(() => {
+    if (state) applyTheme(state.theme);
+  }, [state?.theme]);
   const refresh = useCallback(async () => {
     const current = ++sequence.current;
     try {
@@ -78,6 +106,10 @@ function App() {
     confirm("");
     try {
       const count = await invoke<number>("update", { change });
+      if (change.kind === "copyProfile")
+        notify(
+          "Настройки скопированы в профиль «" + names[change.profile] + "»",
+        );
       if (change.kind === "recover")
         notify("Проверены DNS и маршруты RustBox. Кэш DNS очищен.");
       if (change.kind === "import") {
@@ -87,6 +119,7 @@ function App() {
         search("");
         filter("");
         hide(false);
+        starred(false);
         notify("Добавлено узлов — " + count);
       }
       if (change.kind === "saveRule")
@@ -141,7 +174,7 @@ function App() {
   const stats = state.stats;
   const nodes = state.nodes.filter(
     (n) =>
-      n.group === group &&
+      (favorites ? n.favorite : n.group === group) &&
       (!protocol || n.protocol === protocol) &&
       (!offline || n.ping !== -1) &&
       [n.name, ...n.tags]
@@ -173,6 +206,7 @@ function App() {
               aria-current={t === tab}
               onClick={() => {
                 open(t);
+                notify("");
                 expand(false);
               }}
             >
@@ -272,7 +306,19 @@ function App() {
           />
           <button disabled={busy || !url.trim()}>
             <Download />
-            Загрузить
+            Разовый импорт
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              open("Настройки");
+              configure("Подписки");
+              expand(false);
+              setDraft({ url, group });
+              setUrl("");
+            }}
+          >
+            Подписки
           </button>
         </form>
       )}
@@ -282,7 +328,46 @@ function App() {
         </div>
       )}
       {tab === "Трафик" && <Traffic state={state} />}
+      {tab === "Диагностика" && (
+        <Diagnostics state={state} update={update} busy={busy || testing} />
+      )}
       {tab === "Настройки" && (
+        <div className="groups flex items-center">
+          {settings.map((item) => (
+            <button
+              key={item}
+              aria-current={section === item}
+              onClick={() => {
+                configure(item);
+                notify("");
+              }}
+            >
+              {item}
+            </button>
+          ))}
+        </div>
+      )}
+      {tab === "Настройки" && section === "Подписки" && (
+        <Subscriptions
+          state={state}
+          update={update}
+          busy={busy}
+          draft={draft}
+          consumed={() => setDraft(undefined)}
+        />
+      )}
+      {tab === "Настройки" && section === "Профили" && (
+        <Profiles
+          key={state.profile}
+          state={state}
+          update={update}
+          busy={busy}
+        />
+      )}
+      {tab === "Настройки" && section === "Оформление" && (
+        <ThemeEditor state={state} update={update} busy={busy} />
+      )}
+      {tab === "Настройки" && section === "Основные" && (
         <div className="scroll">
           <label className="preference">
             <div>
@@ -345,9 +430,10 @@ function App() {
             {groups.map((g) => (
               <button
                 key={g}
-                aria-current={group === g}
+                aria-current={!favorites && group === g}
                 onClick={() => {
                   choose(g);
+                  starred(false);
                   confirm("");
                 }}
               >
@@ -355,6 +441,16 @@ function App() {
                 <code>{state.nodes.filter((n) => n.group === g).length}</code>
               </button>
             ))}
+            <button
+              aria-current={favorites}
+              onClick={() => {
+                starred(true);
+                confirm("");
+              }}
+            >
+              <Star /> Избранное{" "}
+              <code>{state.nodes.filter((n) => n.favorite).length}</code>
+            </button>
             <button
               className="ml-auto"
               onClick={() => run(nodes.map((n) => n.id))}
@@ -403,6 +499,7 @@ function App() {
             </select>
           </div>
           <div className="gridline nodes head">
+            <span />
             <span>Название</span>
             <span>Протокол</span>
             <span>Группа</span>
@@ -419,6 +516,20 @@ function App() {
                   (n.id === state.selected ? "selected" : "")
                 }
               >
+                <button
+                  className="icon favorite"
+                  title={
+                    n.favorite ? "Убрать из избранного" : "В избранное и в трей"
+                  }
+                  aria-label={"Избранное · " + n.name}
+                  aria-pressed={n.favorite}
+                  disabled={busy}
+                  onClick={() =>
+                    update({ kind: "favorite", id: n.id, enabled: !n.favorite })
+                  }
+                >
+                  <Star fill={n.favorite ? "currentColor" : "none"} />
+                </button>
                 <button
                   className="node truncate"
                   title={[n.name, ...n.tags].join(" · ")}
@@ -480,7 +591,14 @@ function App() {
             ))}
             {!nodes.length && (
               <div className="empty">
-                {state.nodes.some((n) => n.group === group) ? (
+                {favorites && !state.nodes.some((n) => n.favorite) ? (
+                  <>
+                    <strong>Избранное пока пусто</strong>Нажмите звезду рядом с
+                    узлом, чтобы добавить его сюда и в меню трея.
+                  </>
+                ) : state.nodes.some((n) =>
+                    favorites ? n.favorite : n.group === group,
+                  ) ? (
                   <>
                     <strong>Нет совпадений</strong>
                     <button
@@ -521,54 +639,42 @@ function App() {
           </div>
         </>
       )}
-      {tab === "Программы" && (
-        <Programs rules={state.rules} update={update} busy={busy} fail={fail} />
+      {tab === "Правила" && (
+        <>
+          <div className="groups flex items-center">
+            {ruleTabs.map((t) => (
+              <button
+                key={t}
+                aria-current={editor === t}
+                onClick={() => edit(t)}
+              >
+                {t}
+                <code>
+                  {t === "Программы" ? state.rules.length : state.routes.length}
+                </code>
+              </button>
+            ))}
+          </div>
+          {editor === "Программы" ? (
+            <Programs
+              key={state.profile}
+              rules={state.rules}
+              update={update}
+              busy={busy}
+              fail={fail}
+            />
+          ) : (
+            <RuleEditor
+              key={state.profile}
+              state={state}
+              update={update}
+              busy={busy}
+            />
+          )}
+        </>
       )}
       {tab === "Соединения" && (
-        <>
-          <div className="gridline connections head">
-            <span>Программа</span>
-            <span>Назначение</span>
-            <span>Трафик</span>
-            <span>Быстрое правило</span>
-          </div>
-          <div className="scroll">
-            {stats?.connections.map((c) => (
-              <div className="gridline connections" key={c.id}>
-                <strong className="truncate" title={c.path}>
-                  {c.path.split(/[\\/]/).pop() || "Не определена"}
-                </strong>
-                <span className="truncate" title={c.host}>
-                  {c.host}
-                </span>
-                <code>{bytes(c.down + c.up)}</code>
-                <div className="flex gap-1">
-                  {(["direct", "proxy"] as const).map((action) => (
-                    <button
-                      className="mono"
-                      key={action}
-                      disabled={!c.path || busy}
-                      onClick={() =>
-                        update({
-                          kind: "saveRule",
-                          rule: { id: "", target: c.path, action },
-                        })
-                      }
-                    >
-                      {action}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))}
-            {!stats?.connections.length && (
-              <div className="empty">
-                <strong>Нет активных соединений</strong>Идентификация программ
-                надёжно работает в режиме TUN.
-              </div>
-            )}
-          </div>
-        </>
+        <Connections state={state} update={update} busy={busy} />
       )}
       {logs && <pre ref={log}>{logText || "Журнал пуст"}</pre>}
       <footer className="flex items-center">
@@ -590,18 +696,40 @@ function App() {
           <span aria-live="polite">{upgrade || "Обновить"}</span>
           {!upgrade && <code>v{state.version}</code>}
         </button>
-        <span className="ml-auto">
+        <label className="profile-picker flex items-center gap-2">
+          Профиль
+          <select
+            value={state.profile}
+            disabled={busy || testing}
+            title="Смена профиля перезапустит активное подключение"
+            onChange={(event) =>
+              update({
+                kind: "profile",
+                profile: event.target.value as Profile,
+              })
+            }
+          >
+            {state.profiles.map(({ profile }) => (
+              <option key={profile} value={profile}>
+                {names[profile]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <span className="ml-auto truncate">
           {busy && !upgrade
             ? "Выполнение…"
             : tab === "Узлы"
               ? "Показано узлов · " + nodes.length
-              : tab === "Программы"
-                ? "Правил · " + state.rules.length
+              : tab === "Правила"
+                ? "Правил · " + (state.rules.length + state.routes.length)
                 : tab === "Соединения"
                   ? "Соединений · " + (stats?.connections.length ?? 0)
                   : tab === "Трафик"
                     ? "Clash API · 60 с"
-                    : "Настройки сохраняются автоматически"}
+                    : tab === "Диагностика"
+                      ? "Проверок · " + state.diagnostics.length
+                      : "Настройки сохраняются автоматически"}
         </span>
       </footer>
     </main>

@@ -3,7 +3,9 @@
 mod config;
 mod engine;
 mod model;
+mod preferences;
 mod recovery;
+mod routing;
 mod state;
 mod updater;
 mod windows;
@@ -38,11 +40,18 @@ async fn snapshot(state: State<'_, Shared>, logs: bool) -> Result<Value> {
 }
 
 fn execute(app: &AppHandle, change: Change) -> Result<usize> {
+    let update_caption = matches!(change, Change::Theme { .. });
     let lightweight = match &change {
         Change::Lightweight { enabled } => Some(*enabled),
         _ => None,
     };
     let result = state::change(app.state::<Shared>().inner(), change);
+    if result.is_ok()
+        && update_caption
+        && let Some(win) = app.get_webview_window("main")
+    {
+        apply_caption(&win).map_err(err)?;
+    }
     if result.is_ok()
         && let Some(enabled) = lightweight
     {
@@ -116,6 +125,15 @@ struct TrayWindow {
     opening: Mutex<()>,
 }
 
+fn apply_caption(win: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let theme = win
+        .try_state::<Shared>()
+        .map(|state| state.lock().unwrap().data.theme)
+        .unwrap_or_default();
+    windows::caption(win.hwnd()?.0, theme);
+    Ok(())
+}
+
 fn restore(app: &AppHandle) -> tauri::Result<()> {
     let state = app.state::<TrayWindow>();
     let _guard = state.opening.lock().unwrap();
@@ -124,7 +142,7 @@ fn restore(app: &AppHandle) -> tauri::Result<()> {
         None => {
             let win =
                 WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?.build()?;
-            windows::caption(win.hwnd()?.0);
+            apply_caption(&win)?;
             win
         }
     };
@@ -178,6 +196,7 @@ fn refresh_tray(app: &AppHandle) -> Result<()> {
                         n.id.clone(),
                         format!("{:?} · {}", n.group, n.name.replace('&', "&&")),
                         Some(&n.id) == core.data.selected.as_ref(),
+                        n.favorite,
                     )
                 })
                 .collect::<Vec<_>>(),
@@ -206,13 +225,30 @@ fn refresh_tray(app: &AppHandle) -> Result<()> {
         )
         .map_err(err)?;
     }
-    let sub = Submenu::new(app, "Активный узел", !nodes.is_empty()).map_err(err)?;
-    for (id, name, selected) in nodes {
+    let favorites = Submenu::new(app, "Избранное", nodes.iter().any(|n| n.3)).map_err(err)?;
+    let sub = Submenu::new(app, "Все узлы", !nodes.is_empty()).map_err(err)?;
+    for (id, name, selected, favorite) in nodes {
+        if favorite {
+            favorites
+                .append(
+                    &CheckMenuItem::with_id(
+                        app,
+                        format!("favorite-{id}"),
+                        &name,
+                        true,
+                        selected,
+                        None::<&str>,
+                    )
+                    .map_err(err)?,
+                )
+                .map_err(err)?;
+        }
         sub.append(
             &CheckMenuItem::with_id(app, id, name, true, selected, None::<&str>).map_err(err)?,
         )
         .map_err(err)?;
     }
+    menu.append(&favorites).map_err(err)?;
     menu.append(&sub).map_err(err)?;
     menu.append(&MenuItem::with_id(app, "quit", "Выход", true, None::<&str>).map_err(err)?)
         .map_err(err)?;
@@ -238,12 +274,11 @@ fn main() {
             url_test,
             processes,
             browse_exe,
+            state::tools::speed_test,
+            state::tools::diagnose,
             updater::install_update
         ])
         .setup(|app| {
-            if let Some(window) = app.get_webview_window("main") {
-                windows::caption(window.hwnd()?.0);
-            }
             let core =
                 Core::open(app.path().app_local_data_dir()?).map_err(std::io::Error::other)?;
             app.manage(TrayWindow {
@@ -252,6 +287,9 @@ fn main() {
             });
             let shared = Arc::new(Mutex::new(core));
             app.manage(shared.clone());
+            if let Some(window) = app.get_webview_window("main") {
+                apply_caption(&window)?;
+            }
             TrayIconBuilder::with_id("rustbox")
                 .icon(app.default_window_icon().unwrap().clone())
                 .show_menu_on_left_click(false)
@@ -272,7 +310,9 @@ fn main() {
                         "Off" => Change::Mode { mode: Mode::Off },
                         "Proxy" => Change::Mode { mode: Mode::Proxy },
                         "TUN" => Change::Mode { mode: Mode::TUN },
-                        id => Change::Select { id: id.to_owned() },
+                        id => Change::Select {
+                            id: id.strip_prefix("favorite-").unwrap_or(id).to_owned(),
+                        },
                     };
                     let app = app.clone();
                     thread::spawn(move || {
@@ -283,6 +323,27 @@ fn main() {
                 })
                 .build(app)?;
             refresh_tray(app.handle()).map_err(std::io::Error::other)?;
+            let manager = app.handle().clone();
+            thread::spawn(move || {
+                loop {
+                    let state = manager.state::<Shared>();
+                    match state::subscriptions::refresh_due(&state) {
+                        Ok(true) => {
+                            let _ = refresh_tray(&manager);
+                        }
+                        Ok(false) => {}
+                        Err(e) => state.lock().unwrap().report(e),
+                    }
+                    thread::sleep(Duration::from_secs(60));
+                }
+            });
+            let diagnostics = shared.clone();
+            thread::spawn(move || {
+                loop {
+                    thread::sleep(Duration::from_secs(60));
+                    state::tools::check_connection(&diagnostics);
+                }
+            });
             let monitor = app.handle().clone();
             thread::spawn(move || {
                 let interval = Duration::from_secs(15);
