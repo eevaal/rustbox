@@ -1,7 +1,16 @@
 name: Windows release
 
 on:
+  pull_request:
+    branches: [main]
   push:
+    # Warm the default-branch cache when dependencies or the cache policy change.
+    # GitHub does not apply path filters to tag pushes.
+    branches: [main]
+    paths:
+      - 'src-tauri/Cargo.toml'
+      - 'src-tauri/Cargo.lock'
+      - '.github/workflows/release.yml'
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*'
   workflow_dispatch:
@@ -20,7 +29,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    if: github.event_name != 'push' || (!github.event.deleted && (github.ref_type == 'branch' || github.event.created))
     runs-on: windows-2025
     timeout-minutes: 45
     env:
@@ -35,13 +44,23 @@ jobs:
           node-version: '24'
           cache: npm
 
-      - name: Set version in the runner checkout
-        env:
-          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
-        run: node scripts/set-release-version.mjs "$env:RELEASE_TAG"
-
       - name: Select stable Rust for Windows x64
         run: rustup default stable-x86_64-pc-windows-msvc
+
+      # Hash the checked-in manifests before stamping a release version.
+      # Tag builds can read main's cache, but cannot share caches with other tags.
+      - name: Restore compiled Cargo dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target
+          cache-bin: false
+          cache-workspace-crates: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Set version in the runner checkout
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+        run: node scripts/set-release-version.mjs "$env:RELEASE_TAG"
 
       - run: npm ci
 
@@ -49,8 +68,9 @@ jobs:
         shell: pwsh
         run: ./scripts/release.ps1
 
+      # Use the same Tauri feature set as the installer build.
       - name: Test with the bundled engine
-        run: cargo test --locked --release --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --release --features tauri/custom-protocol --manifest-path src-tauri/Cargo.toml
 
       - name: Check release checksums
         shell: bash

@@ -213,10 +213,10 @@ button[aria-current="true"]::after {
   height: 6px;
   border-radius: 3px;
   flex: none;
-  background: var(--line);
+  background: #4b5862;
 }
 .dot.on {
-  background: var(--text);
+  background: #dbd3c8;
 }
 .dot.error {
   background: #a45a52;
@@ -288,7 +288,48 @@ nav button:first-child {
   color: var(--text);
 }
 .nodes {
-  grid-template-columns: minmax(0, 1fr) 108px 80px 92px 96px 62px;
+  grid-template-columns: 24px minmax(0, 1fr) 108px 80px 92px 96px 62px;
+}
+.profiles {
+  grid-template-columns: 110px minmax(0, 1fr) 88px 82px 64px 144px;
+}
+.profiles .node:disabled {
+  color: var(--text);
+}
+.profile-picker {
+  margin: 0 16px;
+  flex: none;
+}
+.profile-picker select {
+  height: 26px;
+}
+.icon.favorite {
+  width: 24px;
+}
+.icon.favorite[aria-pressed="true"] {
+  color: var(--text);
+  background: transparent;
+}
+.theme-row {
+  display: grid;
+  grid-template-columns: minmax(155px, 1fr) repeat(5, minmax(94px, 116px));
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0 20px;
+  border-bottom: var(--border);
+}
+.swatch:disabled {
+  text-decoration: line-through;
+  border-style: dashed;
+}
+.swatch[aria-pressed="true"] {
+  outline: 1px solid var(--text);
+  outline-offset: 2px;
+}
+button[aria-pressed="true"]:enabled:hover:not(.favorite, .swatch) {
+  color: var(--bg);
+  background: var(--text);
 }
 .rules {
   grid-template-columns: minmax(0, 1fr) 155px 100px 76px;
@@ -465,7 +506,7 @@ footer .upgrade:disabled {
     gap: 18px;
   }
   nav button {
-    padding: 0 10px;
+    padding: 0 8px;
   }
   .status {
     gap: 14px;
@@ -480,6 +521,6 @@ footer .upgrade:disabled {
     padding: 0 10px;
   }
   .nodes {
-    grid-template-columns: minmax(0, 1fr) 86px 60px 85px 85px 60px;
+    grid-template-columns: 24px minmax(0, 1fr) 86px 60px 85px 85px 60px;
   }
 }

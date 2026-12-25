@@ -105,6 +105,8 @@ impl Config {
             rule[field] = json!([r.target]);
             rules.push(rule);
         }
+        let reverse_mapping =
+            crate::routing::append_rules(&data.routes, &mut rules, mode == Mode::TUN)?;
         let inbound = if mode == Mode::TUN {
             rules.push(json!({"port":53,"action":"hijack-dns"}));
             json!({"type":"tun","tag":"tun-in","interface_name":"RustBox","address":["172.19.0.1/30","fdfe:dcba:9876::1/126"],"auto_route":true,"strict_route":true})
@@ -114,7 +116,7 @@ impl Config {
         rules.push(json!({"ip_is_private":true,"action":"route","outbound":"direct"}));
         Ok(json!({
             "log":{"level":"info","timestamp":true},
-            "dns":{"servers":[{"type":"local","tag":"local"}]},
+            "dns":{"servers":[{"type":"local","tag":"local"}],"reverse_mapping":reverse_mapping},
             "inbounds":[inbound], "outbounds":outbounds,
             "route":{"rules":rules,"final":"proxy","auto_detect_interface":true,"find_process":true,"default_domain_resolver":"local"},
             "experimental":{"clash_api":{"external_controller":format!("127.0.0.1:{}",self.api),"secret":self.secret}}

@@ -1,0 +1,17 @@
+.route-form {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr) 188px;
+  padding: 12px 20px;
+  gap: 8px 12px;
+  border-bottom: var(--border);
+  flex-shrink: 0;
+}
+.route-line {
+  grid-template-columns: 32px minmax(0, 1fr) minmax(112px, 23%) 70px 126px;
+}
+.route-line:has(input:not(:checked)) :is(code, strong) {
+  color: var(--muted);
+}
+.route-line input[type="checkbox"]:disabled {
+  cursor: default;
+}

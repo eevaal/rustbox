@@ -54,15 +54,16 @@ pub fn profile_bytes(input: &mut [u8], encrypt: bool) -> Result<Vec<u8>> {
     }
 }
 
-pub fn caption(hwnd: windows_sys::Win32::Foundation::HWND) {
+pub fn caption(hwnd: windows_sys::Win32::Foundation::HWND, theme: crate::preferences::Theme) {
+    use crate::preferences::COLORS;
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DwmSetWindowAttribute,
     };
     // Windows 11 takes COLORREF (BGR). Older desktops keep their system theme.
     for (attribute, color) in [
-        (DWMWA_CAPTION_COLOR, 0x130c03_u32),
-        (DWMWA_TEXT_COLOR, 0xc8d3db),
-        (DWMWA_BORDER_COLOR, 0x62584b),
+        (DWMWA_CAPTION_COLOR, COLORS[theme.bg]),
+        (DWMWA_TEXT_COLOR, COLORS[theme.text]),
+        (DWMWA_BORDER_COLOR, COLORS[theme.line]),
     ] {
         unsafe {
             DwmSetWindowAttribute(hwnd, attribute as u32, (&color as *const u32).cast(), 4);

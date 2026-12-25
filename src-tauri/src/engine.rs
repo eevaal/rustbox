@@ -49,6 +49,10 @@ pub struct Api {
     secret: String,
 }
 impl Api {
+    pub fn same_session(&self, other: &Self) -> bool {
+        self.secret == other.secret
+    }
+
     pub fn select(&self, id: &str) -> Result<()> {
         self.client
             .put(format!("{}/proxies/proxy", self.base))
@@ -93,6 +97,10 @@ pub struct Engine {
 }
 
 impl Engine {
+    pub fn sample_overdue(&self) -> bool {
+        self.last.0.elapsed() > Duration::from_secs(5)
+    }
+
     pub fn launch(dir: &Path, data: &Data, mode: Mode, log: &Log) -> Result<Self> {
         if mode == Mode::TUN && !windows::elevated()? {
             return Err("Для TUN запустите RustBox от имени администратора".into());
@@ -172,25 +180,30 @@ impl Engine {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|c| {
-                let m = &c["metadata"];
-                let path = m["processPath"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| m["process"].as_str())
-                    .unwrap_or_default();
-                let host = m["host"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| m["destinationIP"].as_str());
-                json!({"path":path,"host":host,"id":c["id"],"down":c["download"],"up":c["upload"]})
-            })
+            .map(connection_info)
             .collect();
         Ok((
             json!({"rx":(rx as f64/dt) as u64,"tx":(tx as f64/dt) as u64,"down":down,"up":up,"connections":connections}),
             rx + tx,
         ))
     }
+}
+
+// Keep the inspector payload explicit. Metadata may also include user credentials.
+fn connection_info(c: &Value) -> Value {
+    let m = &c["metadata"];
+    let path = m["processPath"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| m["process"].as_str())
+        .unwrap_or_default();
+    json!({
+        "id": c["id"], "path": path, "host": m["host"].as_str().unwrap_or_default(),
+        "down": c["download"].as_u64().unwrap_or_default(), "up": c["upload"].as_u64().unwrap_or_default(),
+        "network": m["network"], "inbound": m["type"], "source": m["sourceIP"], "sourcePort": m["sourcePort"],
+        "destination": m["destinationIP"], "destinationPort": m["destinationPort"],
+        "start": c["start"], "rule": c["rule"], "rulePayload": c["rulePayload"], "chains": c["chains"],
+    })
 }
 impl Drop for Engine {
     fn drop(&mut self) {
@@ -202,6 +215,18 @@ impl Drop for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inspector_only_exposes_connection_metadata() {
+        let value = connection_info(&json!({
+            "id": "test", "chains":["proxy","node"], "rule":"domain", "start":"2026-01-01T00:00:00Z",
+            "metadata":{"process":"app.exe","network":"udp","sourceIP":"::1","destinationPort":53,
+                "inboundUser":"do-not-include","password":"do-not-include"}
+        }));
+        assert_eq!(value["path"], "app.exe");
+        assert_eq!(value["destinationPort"], 53);
+        assert_eq!(value["chains"][1], "node");
+        assert!(!value.to_string().contains("do-not-include"));
+    }
     #[test]
     fn real_local_engine_and_job_cleanup() {
         use std::{fs, io::Write, net::TcpListener};

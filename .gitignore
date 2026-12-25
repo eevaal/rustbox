@@ -20,6 +20,9 @@ config*.json*
 **/local-data/
 **/rustbox*.json*
 **/*subscription*
+!/src/Subscriptions.tsx
+!/src/subscriptions.css
+!/src-tauri/src/state/subscriptions.rs
 **/*subscribe*
 **/subs/
 **/profile.*

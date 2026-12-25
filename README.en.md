@@ -28,14 +28,19 @@ The packages are unsigned, so Windows SmartScreen may show a warning. The instal
 
 ## Nodes and routing
 
-- Subscriptions support plain text with one link per line and Base64. Prefer HTTPS. RustBox does not store the subscription URL.
+- Subscriptions support plain text with one link per line and Base64. Prefer HTTPS. **Разовый импорт** (one-time import) discards the URL. **Настройки → Подписки** stores it with Windows DPAPI. Choose manual refresh or an interval from hourly to weekly. RustBox checks the schedule on startup and every minute, including in the tray. Failed updates keep the previous list and retry after 15 minutes when scheduled. Removing a subscription can keep its nodes.
+- Star a node to add it to **Избранное** (Favorites) in the app and tray. Unchanged connection settings preserve favorites and traffic on refresh.
 - Search by name or tag, filter by group or protocol, hide unavailable nodes, and sort by latency or traffic. The bundled Twemoji Country Flags font displays flags offline.
 - **URL Test** checks the filtered list through the Clash API using `https://www.gstatic.com/generate_204`. Click a latency value to test a single node. In **Off** mode, RustBox starts a temporary engine without enabling the system proxy.
-- In **Программы** (Apps), pick a running process, browse for an executable, or enter an executable name. Full paths take priority over names. Use **direct** to bypass the proxy, **proxy** to use the selected node, or **block** to reject connections.
-- **Соединения** (Connections) offers quick rules when the engine identifies a process. Right-click the tray icon to switch nodes or modes.
+- In **Правила → Программы** (Rules → Apps), pick a running process, browse for an executable, or enter an executable name. Full paths take priority over names. Use **direct** to bypass the proxy, **proxy** to use the selected node, or **block** to reject connections.
+- **Правила → Маршрутизация** matches domains, suffixes, IPs, CIDR networks, TCP/UDP, ports and ranges. The first enabled match after process rules wins. Use the arrows to reorder rules.
+- Click a row in **Соединения** to inspect endpoints, process, transport, start time, matched rule, route and traffic. Quick rules are available when the engine identifies a process.
 - Manually switching nodes, importing profiles, or editing rules while connected restarts the engine, interrupts connections, and resets session statistics. Each node’s traffic includes all Clash API traffic while that node was selected, including direct connections.
 
 ## Traffic and settings
+
+- Use **Профиль** at the bottom to switch between the original profile, games, work and browser. Each keeps its own selected node, rules and Auto Failover. Switching restarts an active connection. **Настройки → Профили** copies settings between profiles. **Настройки → Оформление** changes the shared theme and colors.
+- **Диагностика** checks the engine, TUN privileges, local API, Windows proxy and URL Test. While connected, RustBox tests the node once a minute or uses Auto Failover results. **Speed Test** measures downloads through the specified node using a separate engine and up to 10 MB from Cloudflare with a 15-second request timeout.
 
 **Трафик** shows the last 60 seconds of download and upload rates, peak speeds, and session totals. Hover to inspect a sample. RustBox keeps sampling once a second in the tray.
 
