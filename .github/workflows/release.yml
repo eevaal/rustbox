@@ -1,6 +1,8 @@
 name: Windows release
 
 on:
+  pull_request:
+    branches: [main]
   push:
     # Warm the default-branch cache when dependencies or the cache policy change.
     # GitHub does not apply path filters to tag pushes.
@@ -27,7 +29,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name == 'workflow_dispatch' || (!github.event.deleted && (github.ref_type == 'branch' || github.event.created))
+    if: github.event_name != 'push' || (!github.event.deleted && (github.ref_type == 'branch' || github.event.created))
     runs-on: windows-2025
     timeout-minutes: 45
     env:
