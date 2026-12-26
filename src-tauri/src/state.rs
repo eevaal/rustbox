@@ -15,7 +15,11 @@ use std::{
 };
 
 pub type Shared = Arc<Mutex<Core>>;
+mod automation;
 mod failover;
+#[cfg(test)]
+mod live_tests;
+pub use automation::{observe_network, refresh_sites};
 pub mod subscriptions;
 pub mod tools;
 pub use failover::check_health;
@@ -25,6 +29,8 @@ pub struct Core {
     dir: PathBuf,
     _lock: File,
     engine: Option<Engine>,
+    guard: Option<crate::guard::Guard>,
+    link: Option<crate::network::Link>,
     log: Log,
     stats: Value,
     history: VecDeque<(Instant, u64, u64)>,
@@ -38,6 +44,25 @@ pub struct Core {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Change {
+    Balance {
+        ids: Vec<String>,
+    },
+    AutoRoute {
+        domain: String,
+    },
+    ForgetSite {
+        domain: String,
+    },
+    Network {
+        name: String,
+        profile: Option<crate::preferences::Profile>,
+    },
+    Sharing {
+        settings: Option<crate::network::Sharing>,
+    },
+    KillSwitch {
+        enabled: bool,
+    },
     Favorite {
         id: String,
         enabled: bool,
@@ -97,6 +122,20 @@ impl Core {
         } else {
             Data::default()
         };
+        // Only clean our own interrupted rule-set workspaces under the app lock.
+        for entry in fs::read_dir(&dir).map_err(err)?.flatten() {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .and_then(|s| s.strip_prefix("rules-"))
+                .is_some_and(|suffix| {
+                    suffix.len() == 6 && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
+                })
+                && entry.file_type().is_ok_and(|t| t.is_dir())
+            {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
         let _ = fs::remove_file(dir.join("config.json"));
         let _ = fs::remove_file(dir.join("rustbox-update.exe"));
         let mut core = Self {
@@ -104,6 +143,8 @@ impl Core {
             dir,
             _lock: lock,
             engine: None,
+            guard: None,
+            link: None,
             log: Log::default(),
             stats: Value::Null,
             history: VecDeque::new(),
@@ -166,6 +207,9 @@ impl Core {
             .filter(|(age, _, _)| *age <= 60_000)
             .collect();
         json!({"version":env!("CARGO_PKG_VERSION"),"nodes":nodes,"mode":self.mode(),"selected":self.data.selected,"rules":self.data.rules,
+            "policy":self.data.policy,"link":self.link,"networks":self.data.networks,
+            "killSwitch":self.data.kill_switch,"guarded":self.guard.is_some(),
+            "sharing":self.data.sharing.as_ref().map(|s|json!({"address":s.address,"port":s.port,"username":s.username})),
             "autoFailover":self.data.auto_failover,"lightweight":self.data.lightweight,"history":history,
             "health":self.health.message,
             "profile":self.data.profiles.active,"profiles":self.data.profile_summaries(),
@@ -181,6 +225,11 @@ impl Core {
         self.health.reset();
     }
     fn stop(&mut self) -> Result<()> {
+        let result = self.disconnect();
+        self.guard = None;
+        result
+    }
+    fn disconnect(&mut self) -> Result<()> {
         let mode = self.mode();
         self.detach();
         windows::set_proxy(None)?;
@@ -216,8 +265,20 @@ impl Core {
         if mode == Mode::TUN && !windows::elevated()? {
             return Err("Для TUN нужны права администратора".into());
         }
+        if self.data.kill_switch {
+            self.guard = Some(crate::guard::Guard::install(&self.data, false)?);
+        }
         if self.engine.is_some() {
-            self.stop()?
+            self.disconnect()?
+        }
+        if !self.data.kill_switch {
+            self.guard = None;
+        }
+        if let Some(share) = &self.data.sharing {
+            let link = crate::network::current()?.ok_or("Нет сети для раздачи прокси")?;
+            if !link.matches(share) {
+                return Err("Изменилась сеть. Отключите раздачу или задайте её заново".into());
+            }
         }
         if mode == Mode::TUN {
             self.recover(false)?;
@@ -236,6 +297,9 @@ impl Core {
                 let _ = windows::set_proxy(None);
             })?;
         }
+        if self.data.kill_switch && mode == Mode::TUN {
+            self.guard = Some(crate::guard::Guard::install(&self.data, true)?);
+        }
         self.engine = Some(engine);
         Ok(())
     }
@@ -246,15 +310,71 @@ impl Core {
         self.error = None;
         let mut next = self.data.clone();
         let mut count = 0;
+        let live = matches!(
+            change,
+            Change::SaveRule { .. }
+                | Change::DeleteRule { .. }
+                | Change::Route { .. }
+                | Change::ForgetSite { .. }
+        );
         let reconnect = !matches!(
             change,
             Change::AutoFailover { .. }
+                | Change::Network { .. }
                 | Change::Lightweight { .. }
                 | Change::Favorite { .. }
                 | Change::Theme { .. }
                 | Change::CopyProfile { .. }
         );
         match change {
+            Change::AutoRoute { .. } => return Err("Требуется проверка сайта".into()),
+            Change::ForgetSite { domain } => {
+                next.policy.sites.remove(&domain).ok_or("Сайт не найден")?;
+            }
+            Change::Balance { ids } => {
+                let unique: std::collections::HashSet<_> = ids.iter().collect();
+                if ids.len() == 1
+                    || unique.len() != ids.len()
+                    || ids.iter().any(|id| !next.nodes.iter().any(|n| &n.id == id))
+                {
+                    return Err("Выберите минимум два разных узла".into());
+                }
+                next.policy.pool = ids;
+            }
+            Change::Network { name, profile } => {
+                if let Some(profile) = profile {
+                    if self.link.as_ref().is_none_or(|link| link.name != name) {
+                        return Err("Сеть уже изменилась".into());
+                    }
+                    next.networks.insert(name, profile);
+                    next.switch_profile(profile);
+                    return self
+                        .commit_data(next, self.data.profiles.active != profile)
+                        .map(|_| 0);
+                } else {
+                    next.networks.remove(&name);
+                }
+            }
+            Change::Sharing { settings } => {
+                if let Some(share) = &settings {
+                    share.subnet()?;
+                    if !self.link.as_ref().is_some_and(|link| link.matches(share)) {
+                        return Err("Выберите адрес текущей сети".into());
+                    }
+                }
+                next.sharing = settings;
+            }
+            Change::KillSwitch { enabled } => {
+                if enabled && !windows::elevated()? {
+                    return Err("Запустите RustBox от имени администратора".into());
+                }
+                next.kill_switch = enabled;
+                if !enabled && self.mode() == Mode::Off {
+                    self.commit_data(next, false)?;
+                    self.guard = None;
+                    return Ok(0);
+                }
+            }
             Change::Subscription { .. } => {
                 return Err("Для подписок требуется фоновое обновление".into());
             }
@@ -313,8 +433,40 @@ impl Core {
                 count = next.add(&body.ok_or("Нет подписки")?, group)?
             }
         }
-        self.commit_data(next, reconnect)?;
+        if live {
+            self.commit_live(next)?
+        } else {
+            self.commit_data(next, reconnect)?;
+        }
         Ok(count)
+    }
+
+    fn commit_live(&mut self, next: Data) -> Result<()> {
+        if self.closed {
+            return Err("RustBox закрывается".into());
+        }
+        let replacement = if self.guard.is_some() {
+            Some(crate::guard::Guard::install(
+                &next,
+                self.mode() == Mode::TUN,
+            )?)
+        } else {
+            None
+        };
+        let old = std::mem::replace(&mut self.data, next);
+        if let Err(e) = self.save() {
+            self.data = old;
+            return Err(e);
+        }
+        if let Some(engine) = &self.engine
+            && let Err(e) = engine.config.reload(&self.data, engine.mode)
+        {
+            self.data = old;
+            self.save()?;
+            return Err(e);
+        }
+        self.guard = replacement;
+        Ok(())
     }
 
     pub(super) fn commit_data(&mut self, mut next: Data, reconnect: bool) -> Result<()> {
@@ -328,16 +480,32 @@ impl Core {
             self.data = prev;
             return Err(e);
         }
+        if mode == Mode::Off
+            && self.guard.is_some()
+            && self.data.kill_switch
+            && prev.profiles.active != self.data.profiles.active
+        {
+            match crate::guard::Guard::install(&self.data, false) {
+                Ok(guard) => self.guard = Some(guard),
+                Err(e) => {
+                    self.data = prev;
+                    self.save()?;
+                    return Err(e);
+                }
+            }
+        }
         if prev.auto_failover != self.data.auto_failover {
             self.health.reset();
         }
         if reconnect && mode != Mode::Off {
-            let target = if self.data.nodes.is_empty() {
-                Mode::Off
+            // Losing the last server during a subscription refresh is not a
+            // user request to disarm the kill switch.
+            let connection = if self.data.nodes.is_empty() {
+                self.disconnect()
             } else {
-                mode
+                self.connect(mode)
             };
-            if let Err(e) = self.connect(target) {
+            if let Err(e) = connection {
                 self.data = prev;
                 let saved = self.save();
                 if self.mode() == Mode::Off
@@ -350,6 +518,59 @@ impl Core {
             }
         }
         Ok(())
+    }
+    fn account(&mut self, stats: &Value, bytes: u64) {
+        if self.data.policy.pool.is_empty()
+            && self.data.policy.sites.is_empty()
+            && !self.data.rules.iter().any(|r| r.node.is_some())
+        {
+            if let Some(n) = self
+                .data
+                .nodes
+                .iter_mut()
+                .find(|n| Some(&n.id) == self.data.selected.as_ref())
+            {
+                n.traffic = n.traffic.saturating_add(bytes);
+                self.dirty |= bytes > 0;
+            }
+            return;
+        }
+        // The aggregate cannot be attributed to a single server in multi-node
+        // mode. Count observed per-connection deltas, ignoring direct traffic.
+        let total = |c: &Value| {
+            c["down"]
+                .as_u64()
+                .unwrap_or(0)
+                .saturating_add(c["up"].as_u64().unwrap_or(0))
+        };
+        let prior: std::collections::HashMap<_, _> = self.stats["connections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| Some((c["id"].as_str()?, total(c))))
+            .collect();
+        let mut nodes: std::collections::HashMap<_, _> = self
+            .data
+            .nodes
+            .iter_mut()
+            .map(|n| (n.id.as_str(), &mut n.traffic))
+            .collect();
+        for c in stats["connections"].as_array().into_iter().flatten() {
+            let Some(id) = c["id"].as_str() else { continue };
+            let delta = total(c).saturating_sub(*prior.get(id).unwrap_or(&0));
+            for tag in c["chains"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if let Some(counter) = nodes.get_mut(tag) {
+                    **counter = counter.saturating_add(delta);
+                    self.dirty |= delta > 0;
+                    break;
+                }
+            }
+        }
     }
     pub fn tick(&mut self) {
         let Some(engine) = self.engine.as_mut() else {
@@ -366,16 +587,8 @@ impl Core {
                         stats["rx"].as_u64().unwrap(),
                         stats["tx"].as_u64().unwrap(),
                     ));
+                    self.account(&stats, bytes);
                     self.stats = stats;
-                    if let Some(n) = self
-                        .data
-                        .nodes
-                        .iter_mut()
-                        .find(|n| Some(&n.id) == self.data.selected.as_ref())
-                    {
-                        n.traffic = n.traffic.saturating_add(bytes);
-                        self.dirty |= bytes > 0;
-                    }
                     if self.dirty
                         && self.saved.elapsed().as_secs() >= 15
                         && let Err(e) = self.save()
@@ -391,6 +604,11 @@ impl Core {
             status => {
                 self.detach();
                 let mut message = format!("sing-box остановлен. {status:?}");
+                if self.guard.is_some() {
+                    message.push_str(
+                        " · Smart Kill Switch активен. Для снятия блокировки выберите Off.",
+                    );
+                }
                 if let Err(error) = self.recover(false) {
                     message.push_str(&format!(" · {error}"));
                 }
@@ -401,6 +619,9 @@ impl Core {
 }
 
 pub fn change(shared: &Shared, change: Change) -> Result<usize> {
+    if let Change::AutoRoute { domain } = change {
+        return automation::find_site(shared, &domain, false).map(|_| 0);
+    }
     if let Change::Subscription { action } = change {
         return subscriptions::change(shared, action);
     }
@@ -435,7 +656,9 @@ pub fn test_nodes(shared: &Shared, ids: Vec<String>) -> Result<()> {
         } else {
             let dir = core.dir.join(uuid::Uuid::new_v4().to_string());
             fs::create_dir(&dir).map_err(err)?;
-            let e = Engine::launch(&dir, &core.data, Mode::Proxy, &core.log).inspect_err(|_| {
+            let mut local = core.data.clone();
+            local.sharing = None;
+            let e = Engine::launch(&dir, &local, Mode::Proxy, &core.log).inspect_err(|_| {
                 let _ = fs::remove_dir(&dir);
             })?;
             (e.api.clone(), Some((dir, e)))

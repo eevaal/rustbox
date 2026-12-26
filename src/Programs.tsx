@@ -1,18 +1,20 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { FolderOpen, Pencil, Trash2, ListTree, X } from "lucide-react";
-import type { Action, Rule, Update } from "./bridge";
+import type { Action, Rule, Update, NodeInfo } from "./bridge";
 
 type Exe = { name: string; path: string | null };
 const initial: Rule = { id: "", target: "", action: "direct" };
 
 export function Programs({
   rules,
+  nodes,
   update,
   busy,
   fail,
 }: {
   rules: Rule[];
+  nodes: NodeInfo[];
   update: Update;
   busy: boolean;
   fail: (msg: string) => void;
@@ -41,7 +43,8 @@ export function Programs({
     <>
       <div className="hint">
         Правила по процессам надёжно работают в режиме <strong>TUN</strong>.
-        Полный путь имеет приоритет перед именем.
+        Полный путь имеет приоритет. Для Multi-Outbound выберите узел вместо
+        proxy. Изменения действуют для новых соединений.
       </div>
       <form
         className="strip"
@@ -67,13 +70,27 @@ export function Programs({
         </button>
         <select
           aria-label="Действие"
-          className="mono"
-          value={rule.action}
-          onChange={(e) => set({ ...rule, action: e.target.value as Action })}
+          className="mono max-w-44"
+          value={rule.node ?? rule.action}
+          onChange={(e) => {
+            const value = e.target.value;
+            set(
+              nodes.some((n) => n.id === value)
+                ? { ...rule, action: "proxy", node: value }
+                : { ...rule, action: value as Action, node: undefined },
+            );
+          }}
         >
           {["direct", "proxy", "block"].map((a) => (
             <option key={a}>{a}</option>
           ))}
+          <optgroup label="Узел">
+            {nodes.map((n) => (
+              <option key={n.id} value={n.id}>
+                {n.group} · {n.name}
+              </option>
+            ))}
+          </optgroup>
         </select>
         <button className="primary" disabled={!rule.target.trim() || busy}>
           {rule.id ? "Сохранить" : "Добавить"}
@@ -138,7 +155,12 @@ export function Programs({
               {r.target}
             </strong>
             <span>{/[\\/]/.test(r.target) ? "Полный путь" : "Имя"}</span>
-            <code>{r.action}</code>
+            <code
+              className="truncate"
+              title={nodes.find((n) => n.id === r.node)?.name}
+            >
+              {nodes.find((n) => n.id === r.node)?.name ?? r.action}
+            </code>
             <div className="flex justify-end">
               <button
                 className="icon"

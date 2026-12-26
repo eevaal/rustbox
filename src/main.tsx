@@ -38,6 +38,7 @@ import { Connections } from "./Connections";
 import { RuleEditor } from "./RuleEditor";
 import { Subscriptions } from "./Subscriptions";
 import { Programs } from "./Programs";
+import { NetworkSettings, RoutingSettings } from "./NetworkSettings";
 import { Traffic } from "./Traffic";
 import "./styles.css";
 
@@ -50,8 +51,14 @@ const tabs = [
   "Диагностика",
   "Настройки",
 ] as const;
-const settings = ["Основные", "Профили", "Подписки", "Оформление"] as const;
-const ruleTabs = ["Программы", "Маршрутизация"] as const;
+const settings = [
+  "Основные",
+  "Сеть",
+  "Профили",
+  "Подписки",
+  "Оформление",
+] as const;
+const ruleTabs = ["Программы", "Маршрутизация", "Автовыбор"] as const;
 
 function App() {
   const [state, show] = useState<Snapshot>();
@@ -123,7 +130,11 @@ function App() {
         notify("Добавлено узлов — " + count);
       }
       if (change.kind === "saveRule")
-        notify("Правило сохранено · " + change.rule.action);
+        notify(
+          "Правило сохранено · " +
+            (state?.nodes.find((n) => n.id === change.rule.node)?.name ??
+              change.rule.action),
+        );
       return true;
     } catch (e) {
       fail(String(e));
@@ -244,7 +255,14 @@ function App() {
           />
           <div className="min-w-0">
             <small>
-              {state.mode === "Off" ? "Выбранный узел" : "Активный узел"}
+              {state.guarded && state.mode === "Off"
+                ? "Сеть заблокирована · нажмите Off"
+                : state.mode === "Off"
+                  ? "Выбранный узел"
+                  : (state.policy.pool.length
+                      ? "Балансировка · " + state.policy.pool.length + " узл."
+                      : "Активный узел") +
+                    (state.guarded ? " · Защита вкл." : "")}
             </small>
             <strong className="block truncate" title={active?.name}>
               {active?.name || "Не выбран"}
@@ -347,6 +365,14 @@ function App() {
           ))}
         </div>
       )}
+      {tab === "Настройки" && section === "Сеть" && (
+        <NetworkSettings
+          state={state}
+          update={update}
+          busy={busy || testing}
+          key={state.link?.name}
+        />
+      )}
       {tab === "Настройки" && section === "Подписки" && (
         <Subscriptions
           state={state}
@@ -391,9 +417,9 @@ function App() {
             <div>
               <strong>LightWeight Mode</strong>
               <p>
-                При сворачивании выгружать WebView2 и оставлять RustBox в трее.
-                Подключение продолжит работать. Для открытия нажмите значок в
-                трее. Несохранённый ввод пропадёт.
+                При выборе «Свернуть в трей» выгружать WebView2. Подключение
+                продолжит работать. Для открытия нажмите значок в трее.
+                Несохранённый ввод пропадёт.
               </p>
             </div>
             <input
@@ -655,10 +681,22 @@ function App() {
               </button>
             ))}
           </div>
-          {editor === "Программы" ? (
+          {editor === "Автовыбор" ? (
+            <RoutingSettings
+              key={
+                state.profile +
+                state.policy.pool.join() +
+                state.nodes.map((n) => n.id).join()
+              }
+              state={state}
+              update={update}
+              busy={busy || testing}
+            />
+          ) : editor === "Программы" ? (
             <Programs
               key={state.profile}
               rules={state.rules}
+              nodes={state.nodes}
               update={update}
               busy={busy}
               fail={fail}

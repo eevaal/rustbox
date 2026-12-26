@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "lint": "prettier --check --end-of-line auto src vite.config.ts scripts/set-release-version.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && vite build",
     "tauri": "tauri",
     "release": "powershell.exe -NoProfile -NonInteractive -File scripts/release.ps1"
   },

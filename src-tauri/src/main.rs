@@ -2,7 +2,10 @@
 
 mod config;
 mod engine;
+mod guard;
+mod live;
 mod model;
+mod network;
 mod preferences;
 mod recovery;
 mod routing;
@@ -165,20 +168,48 @@ fn show(app: &AppHandle) {
     });
 }
 
-fn minimize(window: &tauri::Window, event: &WindowEvent) {
-    if window.label() != "main" || !matches!(event, WindowEvent::Resized(_)) {
-        return;
+fn send_to_tray(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let state = window.state::<TrayWindow>();
+    if !state.enabled.load(Ordering::Acquire) {
+        return window.hide();
     }
-    let Some(state) = window.try_state::<TrayWindow>() else {
+    state.unloading.store(true, Ordering::Release);
+    window
+        .destroy()
+        .inspect_err(|_| state.unloading.store(false, Ordering::Release))
+}
+
+fn close_request(window: &tauri::Window, event: &WindowEvent) {
+    let WindowEvent::CloseRequested { api, .. } = event else {
         return;
     };
-    if state.enabled.load(Ordering::Acquire)
-        && window.is_minimized().unwrap_or(false)
-        && !state.unloading.swap(true, Ordering::AcqRel)
-        && let Err(e) = window.destroy()
-    {
-        state.unloading.store(false, Ordering::Release);
-        window.state::<Shared>().lock().unwrap().report(err(e));
+    if window.label() != "main" {
+        return;
+    }
+    api.prevent_close();
+    let choice = rfd::MessageDialog::new()
+        .set_parent(window)
+        .set_title("RustBox")
+        .set_description(
+            "При закрытии RustBox отключит VPN и снимет блокировку сети. Если свернуть в трей, подключение сохранится.",
+        )
+        .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
+            "Свернуть в трей".into(),
+            "Закрыть RustBox".into(),
+            "Отмена".into(),
+        ))
+        .show();
+    use rfd::MessageDialogResult::*;
+    match choice {
+        Custom(label) if label == "Закрыть RustBox" => window.app_handle().exit(0),
+        Custom(label) if label == "Свернуть в трей" => {
+            if let Some(main) = window.get_webview_window("main")
+                && let Err(e) = send_to_tray(&main)
+            {
+                window.state::<Shared>().lock().unwrap().report(err(e));
+            }
+        }
+        _ => {}
     }
 }
 
@@ -267,7 +298,7 @@ fn main() {
         return;
     }
     tauri::Builder::default()
-        .on_window_event(minimize)
+        .on_window_event(close_request)
         .invoke_handler(tauri::generate_handler![
             snapshot,
             update,
@@ -335,6 +366,27 @@ fn main() {
                         Err(e) => state.lock().unwrap().report(e),
                     }
                     thread::sleep(Duration::from_secs(60));
+                }
+            });
+            let watcher = app.handle().clone();
+            thread::spawn(move || {
+                loop {
+                    let state = watcher.state::<Shared>();
+                    match state::observe_network(&state) {
+                        Ok(true) => {
+                            let _ = refresh_tray(&watcher);
+                        }
+                        Ok(false) => {}
+                        Err(e) => state.lock().unwrap().report(e),
+                    }
+                    thread::sleep(Duration::from_secs(5));
+                }
+            });
+            let sites = shared.clone();
+            thread::spawn(move || {
+                loop {
+                    thread::sleep(Duration::from_secs(300));
+                    state::refresh_sites(&sites);
                 }
             });
             let diagnostics = shared.clone();
@@ -416,7 +468,7 @@ fn unload_and_restore_webview() {
             enabled: AtomicBool::new(true),
             ..Default::default()
         })
-        .on_window_event(minimize)
+        .on_window_event(close_request)
         .build(context)
         .unwrap();
     let (send, receive) = std::sync::mpsc::channel();
@@ -433,6 +485,36 @@ fn unload_and_restore_webview() {
                             .ok_or("missing window")?
                             .minimize()
                             .map_err(err)?;
+                        let window = handle
+                            .get_webview_window("main")
+                            .ok_or("minimize destroyed window")?;
+                        if !window.is_visible().map_err(err)? {
+                            return Err("minimize hid window".into());
+                        }
+                        restore(&handle).map_err(err)?;
+                        use windows_sys::Win32::UI::{
+                            Controls::TDM_CLICK_BUTTON, WindowsAndMessaging::*,
+                        };
+                        let hwnd = window.hwnd().map_err(err)?.0;
+                        unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+                        let start = Instant::now();
+                        loop {
+                            // Exercise the actual native task dialog owned by this test window.
+                            let popup = unsafe { GetLastActivePopup(hwnd) };
+                            if !popup.is_null()
+                                && popup != hwnd
+                                && unsafe { GetWindow(popup, GW_OWNER) } == hwnd
+                                && unsafe { IsWindowVisible(popup) } != 0
+                            {
+                                // rfd's first custom button is ID_CUSTOM_YES.
+                                unsafe { PostMessageW(popup, TDM_CLICK_BUTTON as u32, 1004, 0) };
+                                break;
+                            }
+                            if start.elapsed() > Duration::from_secs(5) {
+                                return Err("missing close dialog".into());
+                            }
+                            thread::sleep(Duration::from_millis(20));
+                        }
                         let start = Instant::now();
                         while handle.get_webview_window("main").is_some()
                             || handle

@@ -1,0 +1,38 @@
+name: Prepare RustBox Windows dependencies
+description: Restore dependencies before any release version stamping.
+inputs:
+  cargo-key:
+    description: Separate development and production compilation caches.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '24'
+        cache: npm
+        cache-dependency-path: package-lock.json
+
+    - name: Select stable Rust for Windows x64
+      shell: pwsh
+      run: rustup default stable-x86_64-pc-windows-msvc
+
+    - name: Restore Cargo registry and compiled dependencies
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: src-tauri -> target
+        shared-key: ${{ inputs.cargo-key }}
+        cache-bin: false
+        cache-workspace-crates: false
+        # Main seeds caches for other refs. Avoid large, isolated PR/tag entries.
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+
+    - name: Restore pinned sing-box executable
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: src-tauri/bin/sing-box.exe
+        key: sing-box-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/ensure-sing-box.ps1') }}
+
+    - name: Install frontend dependencies from the lockfile
+      shell: pwsh
+      run: npm ci --prefer-offline
