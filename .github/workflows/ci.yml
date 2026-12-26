@@ -1,0 +1,78 @@
+name: Windows CI
+
+on:
+  push:
+    # Explicit branches exclude tag pushes, even when the tag points at main.
+    branches: ['**']
+    paths-ignore:
+      - 'README*.md'
+      - 'docs/**'
+      - 'AGENTS.md'
+  # The required "build" check must also finish on documentation-only PRs.
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: github.event_name != 'push' || !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Check the entire PR against the base parent of its merge commit
+        id: changes
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet --no-renames HEAD^1 HEAD -- . \
+            ':(top,exclude,glob)README*.md' ':(top,exclude)docs/**' ':(top,exclude)AGENTS.md'; then
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [[ $status != 1 ]]; then exit "$status"; fi
+          fi
+
+      - uses: ./.github/actions/setup-windows
+        if: steps.changes.outputs.docs != 'true'
+        with:
+          cargo-key: ci
+
+      - name: Check formatting and TypeScript
+        if: steps.changes.outputs.docs != 'true'
+        shell: pwsh
+        run: |
+          npm run lint
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run typecheck
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+
+      - name: Check all Rust targets
+        if: steps.changes.outputs.docs != 'true'
+        run: cargo check --locked --all-targets --manifest-path src-tauri/Cargo.toml
+
+      - name: Lint Rust
+        if: steps.changes.outputs.docs != 'true'
+        run: cargo clippy --locked --all-targets --manifest-path src-tauri/Cargo.toml -- -D warnings
+
+      - name: Test with verified sing-box
+        if: steps.changes.outputs.docs != 'true'
+        shell: pwsh
+        run: |
+          ./scripts/ensure-sing-box.ps1
+          cargo test --locked --manifest-path src-tauri/Cargo.toml

@@ -11,7 +11,13 @@ export type Theme = Record<
 export type Group = "Default" | "VPN";
 export type Mode = "Off" | "Proxy" | "TUN";
 export type Action = "direct" | "proxy" | "block";
-export type Rule = { id: string; target: string; action: Action };
+export type Sharing = { address: string; port: number; username: string };
+export type Rule = {
+  node?: string;
+  id: string;
+  target: string;
+  action: Action;
+};
 export type NodeInfo = {
   favorite: boolean;
   id: string;
@@ -23,6 +29,12 @@ export type NodeInfo = {
   traffic: number;
 };
 export type Snapshot = {
+  policy: { sites: Record<string, string>; pool: string[] };
+  link: null | { name: string; address: string | null; prefix: number | null };
+  networks: Record<string, Profile>;
+  sharing: Sharing | null;
+  killSwitch: boolean;
+  guarded: boolean;
   profile: Profile;
   profiles: {
     profile: Profile;
@@ -55,6 +67,16 @@ export type Snapshot = {
   };
 };
 export type Change =
+  | { kind: "balance"; ids: string[] }
+  | { kind: "autoRoute" | "forgetSite"; domain: string }
+  | { kind: "network"; name: string; profile: Profile | null }
+  | { kind: "killSwitch"; enabled: boolean }
+  | {
+      kind: "sharing";
+      settings:
+        | (Sharing & { network: string; prefix: number; password: string })
+        | null;
+    }
   | { kind: "favorite"; id: string; enabled: boolean }
   | { kind: "profile" | "copyProfile"; profile: Profile }
   | { kind: "theme"; theme: Theme }

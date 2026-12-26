@@ -53,7 +53,7 @@ pub fn proxy_domain(domain: &str) -> RouteRule {
     }
 }
 
-fn domain(input: &str) -> Result<String> {
+pub fn domain(input: &str) -> Result<String> {
     let invalid = "Введите домен без протокола, пути или порта";
     if input.contains('%') || input.chars().any(char::is_whitespace) {
         return Err(invalid.into());
@@ -176,20 +176,12 @@ impl RouteRule {
     }
 }
 
-pub fn append_rules(routes: &[RouteRule], rules: &mut Vec<Value>, tun: bool) -> Result<bool> {
-    // TUN initially sees IP addresses. Match hostnames from DNS replies and
-    // protocol metadata without overriding the destination of the connection.
-    let domains = tun
-        && routes
-            .iter()
-            .any(|r| r.enabled && matches!(r.kind, Destination::Domain | Destination::Suffix));
-    if domains {
-        rules.push(json!({"action":"sniff","sniffer":["http","tls","quic"],"timeout":"300ms"}));
-    }
-    for rule in routes.iter().filter(|r| r.enabled) {
-        rules.push(rule.compile()?);
-    }
-    Ok(domains)
+pub fn compiled(routes: &[RouteRule]) -> Result<Vec<Value>> {
+    routes
+        .iter()
+        .filter(|r| r.enabled)
+        .map(RouteRule::compile)
+        .collect()
 }
 
 pub fn apply(routes: &mut Vec<RouteRule>, action: RouteChange) -> Result<()> {
@@ -388,22 +380,24 @@ mod tests {
             let config = Config::checked(dir.path(), &data, mode).unwrap();
             let v: Value = serde_json::from_slice(&std::fs::read(&config.path).unwrap()).unwrap();
             let rules = &v["route"]["rules"];
-            let mut start = data.rules.len();
+            let start = 3 + data.nodes.len();
             if mode == Mode::TUN {
                 assert_eq!(v["dns"]["reverse_mapping"], true);
                 assert_eq!(rules[start]["action"], "sniff");
-                start += 1;
             }
-            assert_eq!(rules[start]["domain"][0], "www.example.org");
-            assert_eq!(rules[start]["outbound"], "direct");
-            assert_eq!(rules[start + 1]["domain_suffix"][0], "example.org");
-            assert_eq!(rules[start + 1]["action"], "reject");
-            assert_eq!(rules[start + 1]["port"], json!([80, 443]));
-            assert_eq!(rules[start + 1]["port_range"][0], "8000:8100");
-            assert_eq!(rules[start + 2]["ip_cidr"][0], "2001:db8::/32");
-            assert_eq!(rules[start + 3]["network"], "udp");
-            assert_eq!(rules[start + 3]["port"][0], 123);
-            assert!(!rules.to_string().contains("disabled.example.org"));
+            let predicates = compiled(&data.routes).unwrap();
+            assert_eq!(predicates[0]["domain"][0], "www.example.org");
+            assert_eq!(predicates[0]["outbound"], "direct");
+            assert_eq!(predicates[1]["domain_suffix"][0], "example.org");
+            assert_eq!(predicates[1]["action"], "reject");
+            assert_eq!(predicates[1]["port"], json!([80, 443]));
+            assert_eq!(predicates[1]["port_range"][0], "8000:8100");
+            assert_eq!(predicates[2]["ip_cidr"][0], "2001:db8::/32");
+            assert_eq!(predicates[3]["network"], "udp");
+            assert_eq!(predicates[3]["port"][0], 123);
+            let (sets, _) = crate::live::compile(&data, mode == Mode::TUN).unwrap();
+            assert_eq!(sets["route-block"]["rules"][0]["rules"][1]["invert"], true);
+            assert!(!json!(sets).to_string().contains("disabled.example.org"));
             assert_eq!(
                 rules.as_array().unwrap().last().unwrap()["ip_is_private"],
                 true

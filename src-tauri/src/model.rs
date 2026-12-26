@@ -53,6 +53,8 @@ pub enum Action {
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Rule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
     pub id: String,
     pub target: String,
     pub action: Action,
@@ -60,6 +62,14 @@ pub struct Rule {
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct Data {
+    #[serde(default)]
+    pub policy: crate::network::Policy,
+    #[serde(default)]
+    pub networks: std::collections::BTreeMap<String, crate::preferences::Profile>,
+    #[serde(default)]
+    pub sharing: Option<crate::network::Sharing>,
+    #[serde(default)]
+    pub kill_switch: bool,
     #[serde(default)]
     pub profiles: crate::preferences::Profiles,
     #[serde(default)]
@@ -111,6 +121,11 @@ impl Data {
     }
 
     pub fn upsert(&mut self, mut rule: Rule) -> Result<()> {
+        if let Some(id) = &rule.node
+            && (rule.action != Action::Proxy || !self.nodes.iter().any(|n| &n.id == id))
+        {
+            return Err("Выберите существующий узел для программы".into());
+        }
         rule.target = rule.target.trim().trim_matches('"').to_owned();
         let target = &rule.target;
         if !target.to_ascii_lowercase().ends_with(".exe")
@@ -336,6 +351,7 @@ pub fn fixture() -> Data {
         ("browser.exe", Action::Direct),
     ] {
         data.upsert(Rule {
+            node: None,
             id: String::new(),
             target: target.into(),
             action,
@@ -370,6 +386,7 @@ mod tests {
         assert_eq!(d.nodes[1].outbound["tls"]["server_name"], "localhost");
         assert_eq!(d.rules[0].action, Action::Proxy);
         d.upsert(Rule {
+            node: None,
             id: String::new(),
             target: "TEST.exe".into(),
             action: Action::Direct,

@@ -18,6 +18,8 @@ pub enum Profile {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Settings {
+    #[serde(default)]
+    policy: crate::network::Policy,
     selected: Option<String>,
     rules: Vec<Rule>,
     routes: Vec<RouteRule>,
@@ -35,6 +37,7 @@ pub struct Profiles {
 impl Data {
     fn settings(&self) -> Settings {
         Settings {
+            policy: self.policy.clone(),
             selected: self.selected.clone(),
             rules: self.rules.clone(),
             routes: self.routes.clone(),
@@ -58,6 +61,7 @@ impl Data {
         self.profiles.saved.insert(current, self.settings());
         let next = self.profiles.saved.remove(&profile).unwrap_or_default();
         self.selected = next.selected.or_else(|| self.selected.clone());
+        self.policy = next.policy;
         self.rules = next.rules;
         self.routes = next.routes;
         self.auto_failover = next.auto_failover;
@@ -67,6 +71,23 @@ impl Data {
     pub fn repair_selections(&mut self) {
         let fallback = self.nodes.first().map(|n| &n.id);
         let ids: std::collections::HashSet<_> = self.nodes.iter().map(|n| &n.id).collect();
+        let repair = |policy: &mut crate::network::Policy, rules: &mut Vec<Rule>| {
+            policy.pool.retain(|id| ids.contains(id));
+            if policy.pool.len() < 2 {
+                policy.pool.clear();
+            }
+            policy.sites.retain(|_, id| ids.contains(id));
+            for rule in rules {
+                if rule.node.as_ref().is_some_and(|id| !ids.contains(id)) {
+                    rule.node = None;
+                    rule.action = crate::model::Action::Block;
+                }
+            }
+        };
+        repair(&mut self.policy, &mut self.rules);
+        for saved in self.profiles.saved.values_mut() {
+            repair(&mut saved.policy, &mut saved.rules);
+        }
         for id in std::iter::once(&mut self.selected)
             .chain(self.profiles.saved.values_mut().map(|s| &mut s.selected))
         {

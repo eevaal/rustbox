@@ -281,8 +281,8 @@ mod tests {
         let config = config::Config::checked(dir.path(), &isolated, Mode::Proxy).unwrap();
         let value: Value = serde_json::from_slice(&std::fs::read(&config.path).unwrap()).unwrap();
         assert_eq!(value["outbounds"][1]["outbounds"], json!([target]));
-        assert_eq!(value["route"]["rules"][0]["outbound"], "proxy");
-        assert!(value["route"]["rules"][0].to_string().contains(SPEED_HOST));
+        let (sets, _) = crate::live::compile(&isolated, false).unwrap();
+        assert!(sets["route-proxy"].to_string().contains(SPEED_HOST));
     }
 
     #[test]

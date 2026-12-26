@@ -65,7 +65,8 @@ export function RuleEditor({
     <>
       <div className="hint">
         Сначала действуют правила программ, затем первое совпадение в списке.
-        {state.mode !== "Off" && " Изменение правил перезапустит подключение."}
+        {state.mode !== "Off" &&
+          " Hot Reload применит изменения к новым соединениям."}
       </div>
       <form
         className="route-form"

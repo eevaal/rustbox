@@ -70,12 +70,13 @@ impl Api {
             .bearer_auth(&self.secret)
     }
     pub fn test(&self, id: &str) -> Result<i64> {
+        self.test_url(id, "https://www.gstatic.com/generate_204")
+    }
+
+    pub fn test_url(&self, id: &str, url: &str) -> Result<i64> {
         let v = self
             .get(&format!("proxies/{id}/delay"))
-            .query(&[
-                ("url", "https://www.gstatic.com/generate_204"),
-                ("timeout", "5000"),
-            ])
+            .query(&[("url", url), ("timeout", "5000")])
             .timeout(Duration::from_secs(7))
             .send()
             .and_then(|r| r.error_for_status())
@@ -106,6 +107,15 @@ impl Engine {
             return Err("Для TUN запустите RustBox от имени администратора".into());
         }
         let config = Config::checked(dir, data, mode)?;
+        Self::launch_checked(dir, config, mode, log)
+    }
+
+    pub(crate) fn launch_checked(
+        dir: &Path,
+        config: Config,
+        mode: Mode,
+        log: &Log,
+    ) -> Result<Self> {
         let api = Api {
             client: Client::builder()
                 .no_proxy()
@@ -149,6 +159,7 @@ impl Engine {
                 .send()
                 .is_ok_and(|r| r.status().is_success())
             {
+                std::fs::remove_file(&engine.config.path).map_err(err)?;
                 return Ok(engine);
             }
             if start.elapsed() > Duration::from_secs(10) {
